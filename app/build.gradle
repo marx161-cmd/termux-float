@@ -23,6 +23,16 @@ android {
     }
 
     signingConfigs {
+        release {
+            def props = new Properties()
+            file(System.getProperty("user.home") + "/.gradle/gradle.properties").withInputStream { props.load(it) }
+            storeFile file(props.getProperty("TERMUX_KEYSTORE"))
+            storePassword props.getProperty("TERMUX_STORE_PASSWORD")
+            keyAlias props.getProperty("TERMUX_KEY_ALIAS")
+            keyPassword props.getProperty("TERMUX_KEY_PASSWORD")
+        }
+    }
+    signingConfigs {
         debug {
             storeFile file('testkey_untrusted.jks')
             keyAlias 'alias'
@@ -32,6 +42,9 @@ android {
     }
 
     buildTypes {
+        release {
+            signingConfig signingConfigs.release
+        }
         release {
             minifyEnabled true
             shrinkResources false // Reproducible builds
