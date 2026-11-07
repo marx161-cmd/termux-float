@@ -25,6 +25,7 @@ static mpv_handle *g_ctx;
 static jobject g_surface;       /* global ref handed to mpv as wid */
 static pthread_t g_thread;
 static int g_thread_running;
+static volatile int g_quitting;
 static char g_err[512];
 
 #define SYMS(X) X(mpv_create) X(mpv_initialize) X(mpv_terminate_destroy) X(mpv_set_option_string) \
@@ -83,9 +84,9 @@ static void *event_loop(void *arg) {
     (void)arg;
     JNIEnv *env;
     (*g_vm)->AttachCurrentThread(g_vm, &env, NULL);
-    for (;;) {
+    while (!g_quitting) {
         mpv_event *ev = p_mpv_wait_event(g_ctx, -1);
-        if (ev->event_id == MPV_EVENT_NONE) continue;
+        if (ev->event_id == MPV_EVENT_NONE) continue;   /* mpv_wakeup() from destroy() lands here */
         const char *name = NULL, *val = NULL;
         char buf[64];
         if (ev->event_id == MPV_EVENT_PROPERTY_CHANGE) {
@@ -119,6 +120,7 @@ JNIEXPORT jint JNICALL Java_com_termux_window_mpv_MpvBridge_initialize(JNIEnv *e
     int r = p_mpv_initialize(g_ctx);
     if (r >= 0 && !g_thread_running) {
         g_thread_running = 1;
+        g_quitting = 0;
         pthread_create(&g_thread, NULL, event_loop, NULL);
     }
     return r;
@@ -127,8 +129,14 @@ JNIEXPORT jint JNICALL Java_com_termux_window_mpv_MpvBridge_initialize(JNIEnv *e
 JNIEXPORT void JNICALL Java_com_termux_window_mpv_MpvBridge_destroy(JNIEnv *env, jclass c) {
     (void)c;
     if (!g_ctx) return;
-    p_mpv_terminate_destroy(g_ctx);   /* emits SHUTDOWN, event thread exits */
-    if (g_thread_running) { pthread_join(g_thread, NULL); g_thread_running = 0; }
+    /* Stop the event thread BEFORE destroying the handle it waits on (else it never wakes: hang). */
+    if (g_thread_running) {
+        g_quitting = 1;
+        p_mpv_wakeup(g_ctx);
+        pthread_join(g_thread, NULL);
+        g_thread_running = 0;
+    }
+    p_mpv_terminate_destroy(g_ctx);
     g_ctx = NULL;
     if (g_surface) { (*env)->DeleteGlobalRef(env, g_surface); g_surface = NULL; }
 }

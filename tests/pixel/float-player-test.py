@@ -83,6 +83,14 @@ def wait_for(fn, secs, step=0.5):
     return None
 
 
+def service_running():
+    return "* ServiceRecord{" in sh("dumpsys activity services " + PKG) and "PlayerService" in sh("dumpsys activity services " + PKG)
+
+
+def anr_count():
+    return len([l for l in sh("ls /data/anr", root=True).split() if l.startswith("anr_")])
+
+
 def stop():
     service("STOP")
     time.sleep(1.5)
@@ -127,13 +135,29 @@ def case_missing_libmpv():
         result("FAIL", "missing_libmpv", "no 'libmpv not loadable' log")
     elif PKG in crash and "FATAL" in crash:
         result("FAIL", "missing_libmpv", "crash logged")
-    elif "ServiceRecord" in sh("dumpsys activity services " + PKG) and "PlayerService" in sh("dumpsys activity services " + PKG):
+    elif service_running():
         result("FAIL", "missing_libmpv", "service still running")
     else:
         result("PASS", "missing_libmpv", "error logged, service stopped, no crash")
 
 
-CASES = {"probe": case_probe, "missing_libmpv": case_missing_libmpv}
+def case_stop_no_anr(vo="mediacodec_embed", hwdec="mediacodec"):
+    """STOP while hardware-decoding into a surface: service gone fast, no ANR (main-thread deadlock)."""
+    sh("/system/bin/am force-stop " + PKG); time.sleep(1)
+    before = anr_count()
+    service("PROBE", uri="file://" + FIX + "h264_1080p.mp4", vo=vo, hwdec=hwdec)
+    if not wait_for(lambda: (prop("time-pos") or 0) > 2, 20):
+        result("FAIL", "stop_no_anr", "did not start playing"); return
+    t0 = time.time(); service("STOP")
+    gone = wait_for(lambda: not service_running(), 8)
+    took = time.time() - t0
+    time.sleep(max(0, 22 - took))             # an execute-service ANR fires after 20 s
+    if not gone: result("FAIL", "stop_no_anr", "service still running 8 s after STOP")
+    elif anr_count() > before: result("FAIL", "stop_no_anr", "ANR recorded")
+    else: result("PASS", "stop_no_anr", f"stopped in {took:.1f}s, no ANR")
+
+
+CASES = {"probe": case_probe, "missing_libmpv": case_missing_libmpv, "stop_no_anr": case_stop_no_anr}
 
 if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1] not in CASES:

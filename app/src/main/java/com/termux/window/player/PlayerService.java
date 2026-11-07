@@ -36,8 +36,13 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent == null ? null : intent.getAction();
+        Log.i(TAG, "start #" + startId + " action=" + action);
         if (ACTION_STOP.equals(action)) { shutdown(); return START_NOT_STICKY; }
         if (ACTION_PROBE.equals(action)) probe(intent);
+        if (!mpvReady) {                 // nothing to play (unknown action, or load failed): never linger
+            stopForeground(true);
+            stopSelf();
+        }
         return START_NOT_STICKY;
     }
 
@@ -86,15 +91,22 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
 
     void onSurfaceGone() { if (mpvReady) MpvBridge.detachSurface(); }
 
+    /**
+     * mpv_terminate_destroy() must NOT run on the main thread: mpv's hwdec/vo teardown (MediaCodec/AImageReader
+     * release) needs the main looper -> deadlock -> ANR (seen 2026-11-07). Tear down on a worker, then stop.
+     */
     private void shutdown() {
-        if (mpvReady) {
+        PlayerActivity.finishIfShown();
+        if (!mpvReady) { stopForeground(true); stopSelf(); return; }
+        mpvReady = false;
+        MpvBridge.setEventListener(null);
+        android.os.Handler main = new android.os.Handler(getMainLooper());
+        new Thread(() -> {
             MpvBridge.detachSurface();
             MpvBridge.destroy();
-            mpvReady = false;
-        }
-        PlayerActivity.finishIfShown();
-        stopForeground(true);
-        stopSelf();
+            Log.i(TAG, "mpv destroyed");
+            main.post(() -> { stopForeground(true); stopSelf(); });
+        }, "mpv-shutdown").start();
     }
 
     @Override public void onDestroy() { if (instance == this) instance = null; super.onDestroy(); }
