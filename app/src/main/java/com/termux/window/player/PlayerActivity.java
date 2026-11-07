@@ -47,7 +47,16 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
     private static void L(String m) { Log.i(PlayerService.TAG, "activity: " + m); }
 
     @Override protected void onResume() { super.onResume(); L("resume"); }
-    @Override protected void onPause() { super.onPause(); L("pause pip=" + isInPipCompat()); }
+    private boolean pipRetry;
+
+    @Override protected void onPause() {
+        super.onPause();
+        L("pause pip=" + isInPipCompat());
+        if (pipRetry && !isInPipCompat() && !isFinishing() && aspect > 0) {   // still allowed while pausing
+            pipRetry = false;
+            L("pause -> enterPiP retry " + enterPictureInPictureMode(pipParams()));
+        }
+    }
 
     @Override protected void onStart() {
         super.onStart();
@@ -59,6 +68,17 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
     @Override protected void onStop() {
         super.onStop();
         L("stop pip=" + isInPipCompat() + " finishing=" + isFinishing());
+        // Pushed to the background WITHOUT PiP (gesture home via the launcher's FallbackSwipeHandler refuses PiP
+        // requests, 2026-11-07): re-open straight into PiP. Not when the screen just turned off.
+        android.os.PowerManager pm = getSystemService(android.os.PowerManager.class);
+        if (!isFinishing() && !isInPipCompat() && aspect > 0 && pm.isInteractive() && Build.VERSION.SDK_INT >= 33) {
+            PlayerService s0 = PlayerService.get();
+            if (s0 != null) {
+                L("left without PiP -> relaunch into PiP");
+                s0.relaunchIntoPip(pipParams());
+                finish();
+            }
+        }
         PlayerService s = PlayerService.get();
         if (s != null && (isFinishing() || !isInPipCompat())) { s.setUi(null); s.onScreenGone(); }
     }
@@ -93,6 +113,8 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
                 Rect r = new Rect(); surfaceView.getGlobalVisibleRect(r); b.setSourceRectHint(r);
             }
         }
+        // autoEnter is the path that works with gesture navigation (explicit requests are refused during the
+        // launcher's swipe animation, 0/5 in tests 2026-11-07); explicit request + retry below are fallbacks.
         if (Build.VERSION.SDK_INT >= 31) b.setAutoEnterEnabled(aspect > 0).setSeamlessResizeEnabled(true);
         return b.build();
     }
@@ -101,8 +123,24 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
 
     @Override protected void onUserLeaveHint() {
         super.onUserLeaveHint();
-        if (aspect > 0 && Build.VERSION.SDK_INT >= 26 && Build.VERSION.SDK_INT < 31) enterPictureInPictureMode(pipParams());
-        else if (aspect <= 0) finish();                // music: leaving = audio-only, nothing to show in PiP
+        // Explicit request on every version: autoEnter (12+) needs launcher support, and Lawnchair's swipe-home doesn't
+        // trigger it (2026-11-07). onUserLeaveHint fires for the Home key AND the gesture.
+        if (aspect > 0 && Build.VERSION.SDK_INT >= 26) {
+            if (!isInPipCompat()) {
+                boolean ok = enterPictureInPictureMode(pipParams());
+                pipRetry = !ok;
+                L("leave hint -> enterPiP " + ok);
+            }
+        } else if (aspect <= 0) finish();              // music: leaving = audio-only, nothing to show in PiP
+    }
+
+    /** Back with a video = PiP too ("always PiP"); without video it just closes (audio continues). */
+    @Override public void onBackPressed() {
+        if (aspect > 0 && Build.VERSION.SDK_INT >= 26 && !isInPipCompat() && enterPictureInPictureMode(pipParams())) {
+            L("back -> PiP");
+            return;
+        }
+        super.onBackPressed();
     }
 
     @Override public void onPictureInPictureModeChanged(boolean inPip, Configuration c) {

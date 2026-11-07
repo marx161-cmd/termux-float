@@ -116,6 +116,16 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         startActivity(new Intent(this, PlayerActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     }
 
+    /** Android 13+: start the player directly as a PiP (after the old instance has finished). */
+    void relaunchIntoPip(android.app.PictureInPictureParams params) {
+        main.postDelayed(() -> {
+            if (!mpvReady) return;
+            Intent i = new Intent(this, PlayerActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            android.app.ActivityOptions o = android.app.ActivityOptions.makeLaunchIntoPip(params);
+            startActivity(i, o.toBundle());
+        }, 150);
+    }
+
     // ---- called by PlayerActivity (main thread) ----
     void setUi(Listener l) { ui = l; if (l != null && aspect > 0) l.onVideoAspect(aspect); }
     double videoAspect() { return aspect; }

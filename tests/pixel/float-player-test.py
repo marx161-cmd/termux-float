@@ -236,6 +236,19 @@ def case_pip():
     stop()
 
 
+def case_pip_swipe(fixture="h264_1080p.mp4"):
+    """Gesture navigation (swipe up from the bottom edge, launcher-handled) must enter PiP too."""
+    if not fresh(fixture): result("FAIL", "pip_swipe", "not playing"); return
+    sh("input swipe 640 2850 640 1400 250"); t0 = time.time()
+    def pinned():
+        win = sh("dumpsys window windows")
+        blk = win[win.find("PlayerActivity}"):][:6000] if "PlayerActivity}" in win else ""
+        return "mWindowingMode=pinned" in blk
+    ok = wait_for(pinned, 6)
+    result("PASS" if ok else "FAIL", "pip_swipe", f"{fixture}: pinned={bool(ok)} after {time.time()-t0:.1f}s")
+    stop()
+
+
 def case_close_screen():
     if not fresh(): result("FAIL", "close_screen", "not playing"); return
     service("HIDE"); time.sleep(2)
@@ -296,7 +309,7 @@ def case_pip_screen_cycle(cycles="3", fixture="av1_hdr10_2160p.mkv"):
     result("PASS", "pip_screen_cycle", f"{cycles} cycles, picture moving after each (PiP left up)")
 
 
-CASES.update({"pip_screen_cycle": case_pip_screen_cycle, "play": case_play, "aspect": case_aspect, "pip": case_pip, "close_screen": case_close_screen,
+CASES.update({"pip_swipe": case_pip_swipe, "pip_screen_cycle": case_pip_screen_cycle, "play": case_play, "aspect": case_aspect, "pip": case_pip, "close_screen": case_close_screen,
               "kill_ui": case_kill_ui, "screen_off": case_screen_off, "stop": case_stop})
 
 
