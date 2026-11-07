@@ -84,3 +84,12 @@ prefix, linked against the monster ffmpeg build (ffmpeg master, sonames 63).
 ### Open
 - Float's existing `TermuxFloatDreamService` (commit bd80bee) — keep or drop when
   the terminal is replaced. Ask the user.
+
+---
+
+## 2026-11-07 — Open item resolved: DreamService
+
+`TermuxFloatDreamService` (bd80bee) never worked (user). **Keep the hook** (service
+class + manifest entry) when the terminal is replaced; later goal = screensaver
+video playback through the same mpv service. Not part of v1 build order; own entry
+when picked up.
