@@ -8,3 +8,6 @@
 #   http://developer.android.com/guide/developing/tools/proguard.html
 
 -dontobfuscate
+
+# JNI: native code calls MpvBridge.onEventNative and binds the native methods by name
+-keep class com.termux.window.mpv.MpvBridge { *; }

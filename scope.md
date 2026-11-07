@@ -154,3 +154,17 @@ shrink" from decision 3). Consequences:
   never stops"; user may still say otherwise).
 - Video surface sized to the video's aspect inside the screen; letterbox area transparent.
 - Plan 2 updated accordingly (Task 2 rewritten; Tasks 1, 3, 4 wording).
+
+---
+
+## 2026-11-07 — Plan 2 Task 1 results: libmpv runs inside Float; zero-copy HDR proven
+
+- Float (app process) dlopens Termux's libmpv fine. Needed on the way: FGS type `mediaPlayback` (Android 16
+  enforces it even at targetSdk 28 — the old TermuxFloatService crashes for the same reason, which is probably
+  why the old Float never worked), and mpv rev 9 (Android EGL instead of Termux libglvnd).
+- Probe on the AV1 HDR10 fixture: `gpu`+`mediacodec-copy` ✅ · `gpu`+`mediacodec` (zero-copy into GL) ✅ 8-bit
+  RGB out (mpv tone-maps) · `mediacodec_embed`+`mediacodec` ✅ **10-bit P010, dataspace BT2020_ITU_PQ** (true HDR
+  to the display) · `gpu-next` ❌ (vo fails on the PowerVR, not used).
+- Default from now on: `vo=gpu`, `hwdec=mediacodec` (zero-copy; mpv shaders, subtitles, OSD and filters work).
+  HDR files (PQ/HLG): `vo=mediacodec_embed` for real HDR — trade-off: mpv can't draw subtitles/OSD onto that
+  surface (app controls are unaffected). Proposed auto-switch per file; user to confirm.

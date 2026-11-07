@@ -1,0 +1,84 @@
+package com.termux.window.mpv;
+
+import android.util.Log;
+import android.view.Surface;
+
+/**
+ * Thin JNI bridge to Termux's libmpv (dlopen()ed at runtime from the Termux prefix).
+ * One mpv instance per process. All methods are static; native calls are serialised here.
+ */
+public final class MpvBridge {
+    public static final String TAG = "FloatPlayer";
+    public static final String DEFAULT_LIB = "/data/data/com.termux/files/usr/lib/libmpv.so";
+
+    // mpv_format values used with observe()
+    public static final int FORMAT_STRING = 1, FORMAT_FLAG = 3, FORMAT_DOUBLE = 5;
+    // mpv_event_id values the app cares about
+    public static final int EVENT_SHUTDOWN = 1, EVENT_START_FILE = 6, EVENT_END_FILE = 7,
+            EVENT_FILE_LOADED = 8, EVENT_VIDEO_RECONFIG = 17, EVENT_PROPERTY_CHANGE = 22;
+
+    public interface EventListener {
+        void onEvent(int id);
+        void onProperty(String name, String value);
+    }
+
+    private static volatile EventListener listener;
+    private static boolean nativeLoaded;
+    private static String configuredVo = "gpu";
+    private static boolean surfaceAttached;
+
+    static {
+        System.loadLibrary("mpvbridge");
+        nativeLoaded = true;
+    }
+
+    private MpvBridge() {}
+
+    public static native String lastError();
+    public static native boolean load(String libPath);
+    public static native boolean create();
+    public static native int initialize();
+    public static native void destroy();
+    public static native int setOptionString(String name, String value);
+    public static native int setPropertyString(String name, String value);
+    public static native String getPropertyString(String name);
+    public static native int command(String[] args);
+    public static native int observe(String name, int format);
+    public static native String errorString(int code);
+    private static native int setSurface(Surface surface);
+
+    public static void setEventListener(EventListener l) { listener = l; }
+
+    /** The vo to use whenever a surface is attached (e.g. "gpu", "mediacodec_embed"). */
+    public static synchronized void setVo(String vo) { configuredVo = vo; }
+
+    /** Attach a surface: wid first, then the real vo (it may have been "null" after a detach). */
+    public static synchronized void attachSurface(Surface s) {
+        setSurface(s);
+        setOptionString("force-window", "yes");
+        setPropertyString("vo", configuredVo);
+        surfaceAttached = true;
+        Log.i(TAG, "surface attached, vo=" + configuredVo);
+    }
+
+    /** Detach: switch to the no-op vo first, then drop the surface reference. */
+    public static synchronized void detachSurface() {
+        if (!surfaceAttached) return;
+        setPropertyString("vo", "null");
+        setOptionString("force-window", "no");
+        setSurface(null);
+        surfaceAttached = false;
+        Log.i(TAG, "surface detached");
+    }
+
+    public static synchronized boolean hasSurface() { return surfaceAttached; }
+
+    // called from the native event thread
+    @SuppressWarnings("unused")
+    private static void onEventNative(int id, String name, String value) {
+        EventListener l = listener;
+        if (l == null) return;
+        if (id == EVENT_PROPERTY_CHANGE && name != null) l.onProperty(name, value);
+        else l.onEvent(id);
+    }
+}
