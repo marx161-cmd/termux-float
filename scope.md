@@ -183,3 +183,8 @@ screen recordings. Decisions taken on the way (details in git log / docs 80):
 - HDR: `mediacodec_embed` proven 10-bit/PQ; auto-switch per file still awaits the user's OK (subtitle trade-off).
 Next: plan 3 = MediaSession/island pill (step 5), window controls (step 6, user references first), comrade
 remote (step 7).
+
+## 2026-11-08 — plan 2 final review fixed (c64d402)
+Fresh review: 0 critical, 6 important, all fixed with tests (shutdown races, IPC quit zombie, exported opener now
+whitelists content/http(s)/shared-storage files only, no video decoding without a surface, stale surface events,
+interim notification Play/Pause/Stop). 7 minors deferred (listed in the c64d402 commit's session summary / docs 80).
