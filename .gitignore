@@ -8,3 +8,5 @@ local.properties
 github.properties
 tests/pixel/fixtures/
 .superpowers/
+app/.cxx/
+tests/pixel/__pycache__/
