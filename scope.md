@@ -1,0 +1,86 @@
+# scope.md — Float player (Termux:Float → mpv player)
+
+Append-only. Decisions are never edited or deleted; changes get a new dated
+entry below saying what changed and why.
+
+---
+
+## 2026-11-07 — Initial scope (agreed with user in chat, before implementation)
+
+**Why.** The VLC fork (`com.termux.vlc`, `~/builds/android/vlc-android`) is
+"more broken than not" after several fix rounds: Browse tab loops and never
+finishes, swiping the app away stops playback, opening from MiXplorer often
+gets stuck on the previous video. All three come from VLC's architecture
+(native medialibrary, playback tied to the Activity, single reused
+VideoPlayerActivity). Decision: stop patching VLC and build a new player.
+
+**What.** Hijack the unused Termux:Float (`com.termux.window`, UID 1000 system
+app) as the player host. No separate player app. Engine = libmpv from the Termux
+prefix, linked against the monster ffmpeg build (ffmpeg master, sonames 63).
+
+### Decisions
+
+1. **Engine: libmpv, not raw ffmpeg, not Media3.** Hand-writing A/V sync,
+   rendering and subtitles on top of ffmpeg was rejected as months of work; Media3
+   was rejected because it cannot run arbitrary lavfi graphs (whisper, VapourSynth,
+   …) and has weaker subtitles. mpv is the UI-less player layer over our ffmpeg.
+2. **Rebuild mpv properly** in our `termux-packages` tree (the one under
+   `~/builds/android/termux_ffmpeg_master/termux-packages/`), shipped as a
+   local-repo `.deb` like ffmpeg:
+   - Android GPU context(s) (EGL and/or Vulkan on an Android `wid` surface) so mpv
+     renders directly into Float's window. The libmpv render-API workaround was
+     considered and rejected by the user ("do it properly").
+   - **Hardware decode must work.** Live check 2026-11-07: Termux mpv
+     `--hwdec=mediacodec-copy` HANGS on a plain H.264 file (process had to be
+     killed). ffmpeg docs already list "MediaCodec hangs from the CLI" (8.0 too).
+     Unconfirmed hypothesis: ffmpeg's JNI MediaCodec path hangs without a JVM;
+     fix candidates = ffmpeg NDK MediaCodec path, and/or loading libmpv inside
+     the JVM process. Zero-copy MediaCodec is the target (also the clean HDR path).
+   - Terminal `mpv` gets the same fixes.
+3. **Float becomes the player** (its floating terminal is replaced):
+   - A **service** owns mpv, one overlay window and the MediaSession. No player
+     Activity exists → nothing to swipe away; playback stops only on explicit stop.
+   - Overlay window can drop down over any app, shrink, or go invisible.
+   - **MiXplorer / ACTION_VIEW:** an invisible trampoline Activity hands the URI to
+     the service and finishes. A new file ALWAYS replaces the current one.
+4. **Playback modes** (user requirement: no battery burn like last mpv attempt):
+   - **Video:** window visible, video decoded (hardware).
+   - **Audio:** no window, controls only via notification/island. **Video decoding
+     is OFF** (`vid=no`), not merely hidden — also when playing the audio of a
+     video file.
+   - Hiding the window → Audio mode; showing it → Video mode (decoder re-inits at
+     the current position, short hitch accepted). Screen off → Audio; screen on →
+     Video only if the window was visible before. Pure audio files open in Audio.
+   - Done-check: video file in Audio mode for minutes ≈ plain music CPU/GPU, and no
+     leftover decoder threads/processes afterwards.
+5. **External control:** MediaSession (notification, crDroid island, lockscreen,
+   BT/headset keys) + mpv IPC socket in the Termux prefix (Termux scripts,
+   Cybersyn, comrade over SSH).
+6. **Cybersyn desktop relay → into the player, REMOTE CONTROL ONLY.** The player's
+   session can show/control comrade's MPRIS playback (status over MQTT, `mpris.*`
+   commands, 👍/👎 thumbs via `shader-music`), replacing Cybersyn's media card
+   (`MediaContextSource.kt`). Own plain MQTT connection, no Cybersyn code. **No
+   handoff** between devices (user: files differ between phone and comrade, not
+   needed).
+7. **VLC and mpvEx stay installed** until the new player has proven itself; then
+   decide about dropping them.
+
+### Build order (each step proven before the next)
+1. mpv `.deb` rebuild with Android GPU context + working MediaCodec — proven by
+   terminal mpv hardware-decoding H.264 and AV1 HDR10 test files without hanging.
+2. Bare Float player service: plays a file in the overlay; survives swipe-away and
+   screen off.
+3. MiXplorer open, new file replaces current.
+4. Audio mode (decoder off) + battery measurement.
+5. MediaSession, then IPC socket.
+6. Window controls: drag, resize, drop down, hide, seek bar.
+7. Cybersyn relay remote control (decision 6).
+
+### Out of scope for v1 (own entry later)
+- System-wide media hub: controlling other apps' sessions, taking over media
+  buttons as a priv-app (`MEDIA_CONTENT_CONTROL`).
+- True HDR output in the overlay window (v1 may tone-map).
+
+### Open
+- Float's existing `TermuxFloatDreamService` (commit bd80bee) — keep or drop when
+  the terminal is replaced. Ask the user.
