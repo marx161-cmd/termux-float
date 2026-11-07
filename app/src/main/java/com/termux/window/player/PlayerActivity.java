@@ -1,14 +1,30 @@
 package com.termux.window.player;
 
 import android.app.Activity;
+import android.app.PictureInPictureParams;
+import android.content.res.Configuration;
+import android.graphics.Rect;
+import android.os.Build;
 import android.os.Bundle;
+import android.util.Rational;
+import android.view.Gravity;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
+import android.view.View;
 import android.view.WindowManager;
+import android.widget.FrameLayout;
 
-/** Shows video: lends its Surface to PlayerService (which owns mpv). Task 1: bare full-screen surface. */
-public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
+/**
+ * Transparent full-screen player. Lends its SurfaceView to PlayerService (which owns mpv) and never owns
+ * playback: finishing it or closing its PiP only removes the picture. The surface is sized to the video's
+ * aspect inside the screen; everything else stays see-through. Small mode = native PiP (docked by the crDroid
+ * STASH_TYPE_TOP patch).
+ */
+public class PlayerActivity extends Activity implements SurfaceHolder.Callback, PlayerService.Listener {
     private static PlayerActivity shown;
+    private SurfaceView surfaceView;
+    private FrameLayout root;
+    private double aspect;
 
     static void finishIfShown() { if (shown != null) shown.finish(); }
 
@@ -16,14 +32,79 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        SurfaceView sv = new SurfaceView(this);
-        sv.getHolder().addCallback(this);
-        setContentView(sv);
+        root = new FrameLayout(this);
+        root.setBackgroundColor(0);                  // see-through: the app/wallpaper beneath shows
+        surfaceView = new SurfaceView(this);
+        surfaceView.getHolder().addCallback(this);
+        surfaceView.setVisibility(View.GONE);        // shown once the video's aspect is known
+        root.addView(surfaceView, new FrameLayout.LayoutParams(1, 1, Gravity.CENTER));
+        root.addOnLayoutChangeListener((v, l, t, r, bt, ol, ot, or, ob) -> layoutSurface());
+        setContentView(root);
         shown = this;
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        PlayerService s = PlayerService.get();
+        if (s != null) { s.setUi(this); s.onScreenShown(); }
+    }
+
+    @Override protected void onStop() {
+        super.onStop();
+        PlayerService s = PlayerService.get();
+        if (s != null && (isFinishing() || !isInPipCompat())) { s.setUi(null); s.onScreenGone(); }
     }
 
     @Override protected void onDestroy() { if (shown == this) shown = null; super.onDestroy(); }
 
+    // ---- video geometry ----
+    @Override public void onVideoAspect(double a) {
+        aspect = a;
+        surfaceView.setVisibility(a > 0 ? View.VISIBLE : View.GONE);
+        layoutSurface();
+        updatePipParams();
+    }
+
+    /** Largest rect with the video's aspect inside the window, centred. */
+    private void layoutSurface() {
+        int W = root.getWidth(), H = root.getHeight();
+        if (aspect <= 0 || W == 0 || H == 0) return;
+        int w = W, h = (int) Math.round(W / aspect);
+        if (h > H) { h = H; w = (int) Math.round(H * aspect); }
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) surfaceView.getLayoutParams();
+        if (lp.width != w || lp.height != h) { lp.width = w; lp.height = h; surfaceView.setLayoutParams(lp); }
+    }
+
+    // ---- PiP ----
+    private PictureInPictureParams pipParams() {
+        PictureInPictureParams.Builder b = new PictureInPictureParams.Builder();
+        if (aspect > 0) {
+            double a = Math.max(1 / 2.39, Math.min(2.39, aspect));     // Android's allowed PiP range
+            b.setAspectRatio(new Rational((int) Math.round(a * 1000), 1000));
+            if (surfaceView.getWidth() > 0) {
+                Rect r = new Rect(); surfaceView.getGlobalVisibleRect(r); b.setSourceRectHint(r);
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 31) b.setAutoEnterEnabled(aspect > 0).setSeamlessResizeEnabled(true);
+        return b.build();
+    }
+
+    private void updatePipParams() { if (Build.VERSION.SDK_INT >= 26) setPictureInPictureParams(pipParams()); }
+
+    @Override protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        if (aspect > 0 && Build.VERSION.SDK_INT >= 26 && Build.VERSION.SDK_INT < 31) enterPictureInPictureMode(pipParams());
+        else if (aspect <= 0) finish();                // music: leaving = audio-only, nothing to show in PiP
+    }
+
+    @Override public void onPictureInPictureModeChanged(boolean inPip, Configuration c) {
+        super.onPictureInPictureModeChanged(inPip, c);
+        layoutSurface();
+    }
+
+    private boolean isInPipCompat() { return Build.VERSION.SDK_INT >= 24 && isInPictureInPictureMode(); }
+
+    // ---- surface ----
     @Override public void surfaceCreated(SurfaceHolder h) {
         PlayerService s = PlayerService.get();
         if (s != null) s.onSurfaceReady(h.getSurface());

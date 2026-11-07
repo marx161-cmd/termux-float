@@ -159,6 +159,128 @@ def case_stop_no_anr(vo="mediacodec_embed", hwdec="mediacodec"):
 
 CASES = {"probe": case_probe, "missing_libmpv": case_missing_libmpv, "stop_no_anr": case_stop_no_anr}
 
+
+# ---------------- Task 2: service + transparent player screen + PiP ----------------
+import re
+
+def fresh(fixture="h264_1080p.mp4", show=True):
+    sh("/system/bin/am force-stop " + PKG); time.sleep(1)
+    service("PLAY", uri="file://" + FIX + fixture)
+    return wait_for(lambda: (prop("time-pos") or 0) > 2, 20)
+
+
+def advancing(secs=3):
+    a = prop("time-pos") or 0
+    time.sleep(secs)
+    b = prop("time-pos") or 0
+    return b > a + secs * 0.5, a, b
+
+
+def activity_block():
+    out = sh("dumpsys activity activities")
+    return "\n".join(l for l in out.splitlines() if "PlayerActivity" in l or "pinned" in l.lower() or "mode=" in l)
+
+
+def player_window():
+    out = sh("dumpsys window windows")
+    blocks = out.split("Window #")
+    return next((b for b in blocks if "PlayerActivity" in b and "SurfaceView" not in b.split("\n")[0]), "")
+
+
+def surface_frame():
+    out = sh("dumpsys SurfaceFlinger", root=True, timeout=20)
+    m = re.search(r"Output Layer [^\n]*SurfaceView\[com\.termux\.window[^\n]*\n(?:[^\n]*\n){0,30}?[^\n]*displayFrame=\[(\d+) (\d+) (\d+) (\d+)\]", out)
+    return tuple(map(int, m.groups())) if m else None
+
+
+def no_recents_task():
+    # only the visible list ("* Recent #N: Task{...}"), not mHiddenTasks
+    return not any(PKG in l for l in sh("dumpsys activity recents").splitlines() if "* Recent #" in l)
+
+
+def case_play():
+    if not fresh(): result("FAIL", "play", "not playing"); return
+    w = player_window()
+    if "PlayerActivity" not in sh("dumpsys activity activities | grep -i resumed"):
+        result("FAIL", "play", "PlayerActivity not resumed")
+    elif "TRANSLUCENT" not in w and "TRANSPARENT" not in w:
+        result("FAIL", "play", "player window not translucent")
+    else:
+        result("PASS", "play", "playing, translucent player resumed")
+    stop()
+
+
+def case_aspect():
+    if not fresh("vp9_1080p.webm"): result("FAIL", "aspect", "not playing"); return
+    time.sleep(1)
+    f = surface_frame()
+    if not f: result("FAIL", "aspect", "no SurfaceView layer"); stop(); return
+    w, h = f[2] - f[0], f[3] - f[1]
+    ok = abs(h - w * 9 / 16) <= 2 and w >= 1270
+    result("PASS" if ok else "FAIL", "aspect", f"surface {w}x{h} (16:9 wants {w}x{round(w*9/16)})")
+    stop()
+
+
+def case_pip():
+    if not fresh(): result("FAIL", "pip", "not playing"); return
+    sh("input keyevent KEYCODE_HOME"); time.sleep(2.5)
+    win = sh("dumpsys window windows")
+    blk = win[win.find("PlayerActivity}"):][:6000] if "PlayerActivity}" in win else ""
+    pinned = "mWindowingMode=pinned" in blk
+    adv, a, b = advancing()
+    vid = prop("vid")
+    if not pinned: result("FAIL", "pip", "PlayerActivity not in PiP")
+    elif not adv: result("FAIL", "pip", f"playback stalled {a}->{b}")
+    elif vid in (False, "no"): result("FAIL", "pip", "video off in PiP")
+    else: result("PASS", "pip", "in PiP, playing, video on")
+    stop()
+
+
+def case_close_screen():
+    if not fresh(): result("FAIL", "close_screen", "not playing"); return
+    service("HIDE"); time.sleep(2)
+    adv, a, b = advancing()
+    if PKG + "/.player.PlayerActivity" in sh("dumpsys activity activities | grep -i resumed"):
+        result("FAIL", "close_screen", "activity still shown")
+    elif not adv: result("FAIL", "close_screen", f"audio stopped {a}->{b}")
+    elif not no_recents_task(): result("FAIL", "close_screen", "task left in recents")
+    else: result("PASS", "close_screen", "screen gone, playback continues, no recents task")
+    stop()
+
+
+def case_kill_ui():
+    if not fresh(): result("FAIL", "kill_ui", "not playing"); return
+    service("HIDE"); time.sleep(1)
+    sh("/system/bin/am kill " + PKG); time.sleep(1)
+    adv, a, b = advancing()
+    result("PASS" if adv else "FAIL", "kill_ui", f"background kill -> time-pos {a:.1f}->{b:.1f}")
+    stop()
+
+
+def case_screen_off():
+    if not fresh(): result("FAIL", "screen_off", "not playing"); return
+    sh("input keyevent KEYCODE_SLEEP"); time.sleep(1)
+    adv, a, b = advancing(5)
+    sh("input keyevent KEYCODE_WAKEUP")
+    result("PASS" if adv else "FAIL", "screen_off", f"screen off -> time-pos {a:.1f}->{b:.1f} (screen woken again)")
+    stop()
+
+
+def case_stop():
+    if not fresh(): result("FAIL", "stop", "not playing"); return
+    service("STOP")
+    gone = wait_for(lambda: not service_running(), 8)
+    act = "PlayerActivity" in sh("dumpsys activity activities | grep -i resumed")
+    notif = "com.termux.window" in sh("dumpsys notification | grep -E 'NotificationRecord.*termux.window'")
+    if not gone: result("FAIL", "stop", "service still running")
+    elif act: result("FAIL", "stop", "activity still shown")
+    elif notif: result("FAIL", "stop", "notification left")
+    else: result("PASS", "stop", "service, screen and notification gone")
+
+
+CASES.update({"play": case_play, "aspect": case_aspect, "pip": case_pip, "close_screen": case_close_screen,
+              "kill_ui": case_kill_ui, "screen_off": case_screen_off, "stop": case_stop})
+
 if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1] not in CASES:
         print("usage: float-player-test.py <" + "|".join(CASES) + "> [args]"); sys.exit(2)

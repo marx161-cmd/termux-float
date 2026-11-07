@@ -78,10 +78,6 @@ android {
         }
     }
 
-    packagingOptions {
-        // Remove terminal-shared JNI libs added via termux-shared dependency
-        exclude "lib/*/liblocal-socket.so"
-    }
 }
 
 dependencies {
@@ -91,8 +87,6 @@ dependencies {
 
     implementation "androidx.annotation:annotation:1.9.1"
 
-    implementation "com.termux.termux-app:termux-shared:8aca6dbbf4"
-    implementation "com.termux.termux-app:terminal-view:8aca6dbbf4"
 
     // Use if below libraries are published locally by termux-app with `./gradlew publishReleasePublicationToMavenLocal` and used with `mavenLocal()`.
     // If updates are done, republish there and sync project with gradle files here
