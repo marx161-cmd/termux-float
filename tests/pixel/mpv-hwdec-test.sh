@@ -1,6 +1,6 @@
 #!/data/data/com.termux/files/usr/bin/bash
 # DESC: MediaCodec hardware-decode test for Termux mpv (and ffmpeg with --ffmpeg).
-# ARGS: [--ffmpeg] [case ...]   cases: h264 hevc10 vp9 av1_hdr10 vvc seek kill (default: all)
+# ARGS: [--ffmpeg] [case ...]   cases: h264 hevc10 vp9 av1_hdr10 vvc seek kill lazy fork (default: all)
 # Prints one "PASS|FAIL <case> <reason>" line per case; exit 0 only if all pass.
 # Fixtures: /sdcard/Movies/hwdec-fixtures (made by make-fixtures.sh on comrade).
 # Every player runs under `timeout -s KILL` so a hang can never leave a process behind.
@@ -8,7 +8,7 @@ D=/sdcard/Movies/hwdec-fixtures
 L=$HOME/tests/termux/logs/mpv-hwdec-$(date +%Y%m%d-%H%M%S)
 mkdir -p "$L" "$HOME/tests/termux/logs"
 FF=0; [ "$1" = "--ffmpeg" ] && { FF=1; shift; }
-CASES=${*:-"h264 hevc10 vp9 av1_hdr10 vvc seek kill"}
+CASES=${*:-"h264 hevc10 vp9 av1_hdr10 vvc seek kill lazy fork"}
 rc=0
 pass() { echo "PASS $1 $2"; }
 fail() { echo "FAIL $1 $2"; rc=1; }
@@ -53,13 +53,22 @@ for c in $CASES; do case $c in
     for i in 1 2 3 4 5; do kill -0 $p 2>/dev/null || break; sleep 1; done
     if kill -0 $p 2>/dev/null; then kill -KILL $p; fail kill "alive 5 s after SIGTERM"; else pass kill ok; fi
     wait $p 2>/dev/null ;;
+  lazy) # termux-binder-pool must be preloaded, yet a program that never uses MediaCodec gets no binder threads
+    bash -c 'sleep 3' & p=$!; sleep 1
+    if ! tr '\0' '\n' < /proc/$p/environ | grep -q '^LD_PRELOAD=.*libtermux-binder-pool.so'; then fail lazy "termux-binder-pool not in LD_PRELOAD"
+    else n=$(cat /proc/$p/task/*/comm | grep -c binder); [ "$n" = 0 ] && pass lazy "0 binder threads" || fail lazy "$n binder threads in plain bash"; fi
+    wait $p ;;
+  fork) # mpv as a child of another shell (how scripts launch it)
+    run fork bash -c "mpv --no-config --vo=null --ao=null -v --hwdec=mediacodec-copy --frames=50 '$D/h264_1080p.mp4' & wait"; s=$?
+    if [ $s = 137 ]; then fail fork hang; elif [ $s != 0 ]; then fail fork "exit $s"
+    elif hw_used fork; then pass fork ok; else fail fork "software decode"; fi ;;
   *) fail "$c" "unknown case" ;;
 esac; done
 
 if [ $FF = 1 ]; then
-  run ff_dec ffmpeg -hide_banner -c:v h264_mediacodec -i "$D/h264_1080p.mp4" -f null -; s=$?
+  run ff_dec ffmpeg -nostdin -hide_banner -c:v h264_mediacodec -i "$D/h264_1080p.mp4" -f null -; s=$?
   [ $s = 0 ] && pass ff_dec ok || { [ $s = 137 ] && fail ff_dec hang || fail ff_dec "exit $s"; }
-  run ff_enc ffmpeg -hide_banner -i "$D/h264_1080p.mp4" -pix_fmt nv12 -c:v h264_mediacodec -f null -; s=$?
+  run ff_enc ffmpeg -nostdin -hide_banner -i "$D/h264_1080p.mp4" -pix_fmt nv12 -c:v h264_mediacodec -f null -; s=$?
   [ $s = 0 ] && pass ff_enc ok || { [ $s = 137 ] && fail ff_enc hang || fail ff_enc "exit $s"; }
 fi
 
