@@ -117,3 +117,14 @@ GPU contexts, `mediacodec_embed`, Vulkan, AImageReader zero-copy; both pinned 10
 `mpv-hwdec-test.sh --ffmpeg`: 13/13 PASS over SSH and in-app (H.264, HEVC10, VP9, AV1 HDR10, VVC fallback, seek,
 kill, lazy, fork, ffmpeg dec+enc). Known: copy mode is 8-bit for 10-bit content → the player must use zero-copy.
 Next: Float player plan (build order step 2).
+
+---
+
+## 2026-11-07 — final review fixes (plan 1)
+
+- Correction to the entry above: "the player must use zero-copy" stands, but that zero-copy keeps 10-bit is EXPECTED,
+  not proven — make it the first test of the Float plan.
+- mpv rev 8 links termux-binder-pool directly (non-login `ssh host mpv …` hung with rev 7). libplacebo pinned
+  7.387.* on the phone. Test suite now 18 cases (adds hi10 profile fallback — hardware actually accepts it, PSNR 62.9 dB
+  vs software; zero-copy/auto without surface; mid-stream seek; non-login; gap-free AV1 frame count; never touches the
+  user's own mpv/ffmpeg).
