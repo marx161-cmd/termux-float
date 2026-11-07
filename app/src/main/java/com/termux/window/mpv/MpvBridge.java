@@ -5,7 +5,8 @@ import android.view.Surface;
 
 /**
  * Thin JNI bridge to Termux's libmpv (dlopen()ed at runtime from the Termux prefix).
- * One mpv instance per process. All methods are static; native calls are serialised here.
+ * One mpv instance per process. All methods are static. Native calls hold a read lock on the handle (mpvbridge.c);
+ * destroy() takes the write lock, so no call can reach a freed handle.
  */
 public final class MpvBridge {
     public static final String TAG = "FloatPlayer";

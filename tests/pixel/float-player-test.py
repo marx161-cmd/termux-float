@@ -533,6 +533,82 @@ def case_relaunch_no_loop():
 CASES.update({"relaunch_no_loop": case_relaunch_no_loop, "hide_audio": case_hide_audio, "video_resume": case_video_resume, "screen_cycle": case_screen_cycle,
               "screen_cycle_hidden": case_screen_cycle_hidden, "audio_file": case_audio_file, "battery": case_battery})
 
+
+# ---------------- final review fixes ----------------
+def crashed_since(mark):
+    out = sh("logcat -d -v epoch -b crash", timeout=10)
+    return any(PKG in l and float(l.split()[0]) > mark for l in out.splitlines() if l[:1].isdigit()) or \
+        "Fatal signal" in sh(f"logcat -d -v epoch -s DEBUG:* libc:F", timeout=10)
+
+
+def case_teardown_race():
+    """STOP then an immediate PLAY (and STOP right after a video-only PLAY): no crash, the new file plays."""
+    sh("/system/bin/am force-stop " + PKG); time.sleep(1); sh("logcat -c -b all")
+    mark = time.time()
+    service("PLAY", uri=FIX + "videoonly_portrait.mp4"); time.sleep(0.05); service("STOP")
+    time.sleep(4)
+    service("PLAY", uri=FIX + "h264_1080p.mp4"); time.sleep(0.3); service("STOP"); time.sleep(0.2)
+    service("PLAY", uri=FIX + "vp9_1080p.webm")
+    ok = wait_for(lambda: str(prop("path") or "").endswith("vp9_1080p.webm") and (prop("time-pos") or 0) > 1, 15)
+    crash = "Fatal signal" in sh("logcat -d -b crash") or "FATAL EXCEPTION" in sh("logcat -d -b crash")
+    alive = service_running()
+    if crash: result("FAIL", "teardown_race", "crash logged")
+    elif not ok: result("FAIL", "teardown_race", f"queued PLAY lost (path={prop('path')}, service running={alive})")
+    else: result("PASS", "teardown_race", "no crash, PLAY after STOP plays")
+    stop()
+
+
+def case_ipc_quit():
+    """'quit' over the IPC socket must not leave a zombie: service + notification go, next PLAY works."""
+    if not fresh(): result("FAIL", "ipc_quit", "not playing"); return
+    ipc("quit"); gone = wait_for(lambda: not service_running(), 6)
+    service("PLAY", uri=FIX + "h264_1080p.mp4")
+    again = wait_for(lambda: (prop("time-pos") or 0) > 1, 15)
+    result("PASS" if gone and again else "FAIL", "ipc_quit", f"service gone after quit={bool(gone)}, next PLAY plays={bool(again)}")
+    stop()
+
+
+def case_view_reject():
+    """The exported opener only accepts file (/sdcard, /storage), content and http(s)."""
+    sh("/system/bin/am force-stop " + PKG); time.sleep(1); sh("logcat -c")
+    bad = ["av://lavfi:sine=frequency=1000", "fdclose://5", "file:///data/system/packages.xml", "memory://x"]
+    for u in bad:
+        sh(f"/system/bin/am start -a android.intent.action.VIEW -d '{u}' -n {OPEN}")
+        time.sleep(1.5)
+    loaded = [l for l in logcat().splitlines() if "loadfile" in l]
+    result("PASS" if not loaded else "FAIL", "view_reject", "all rejected" if not loaded else f"loaded: {loaded}")
+    stop()
+
+
+def case_hook_timeout_locked():
+    """Video-only file while the screen is off (no surface possible): video decoding must stay off."""
+    sh("/system/bin/am force-stop " + PKG); time.sleep(1)
+    sh("input keyevent KEYCODE_SLEEP"); time.sleep(2)
+    service("PLAY", uri=FIX + "videoonly_portrait.mp4"); time.sleep(6)
+    codecs, v = hw_video_codecs(), prop("vid")
+    sh("input keyevent KEYCODE_WAKEUP")
+    ok = codecs == 0 and v in (False, "no", None)
+    result("PASS" if ok else "FAIL", "hook_timeout_locked", f"hw video codecs={codecs}, vid={v}")
+    stop()
+
+
+def case_notif_actions():
+    """Notification has Pause/Stop; the pause action toggles mpv pause (music has no screen yet)."""
+    sh("/system/bin/am force-stop " + PKG); time.sleep(1)
+    view("file://" + FIX + "tone.opus", "audio/ogg"); wait_for(lambda: (prop("time-pos") or 0) > 1, 15)
+    n = sh("dumpsys notification --noredact")
+    blk = n[n.find("pkg=com.termux.window"):][:4000]
+    has = "Pause" in blk and "Stop" in blk
+    service("TOGGLE_PAUSE"); time.sleep(1); paused = prop("pause")
+    service("TOGGLE_PAUSE"); time.sleep(1); resumed = prop("pause") is False
+    result("PASS" if has and paused is True and resumed else "FAIL", "notif_actions",
+           f"actions in notification={has}, pause->{paused}, again->{not resumed and 'still paused' or 'playing'}")
+    stop()
+
+
+CASES.update({"teardown_race": case_teardown_race, "ipc_quit": case_ipc_quit, "view_reject": case_view_reject,
+              "hook_timeout_locked": case_hook_timeout_locked, "notif_actions": case_notif_actions})
+
 if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1] not in CASES:
         print("usage: float-player-test.py <" + "|".join(CASES) + "> [args]"); sys.exit(2)

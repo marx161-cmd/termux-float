@@ -27,6 +27,11 @@ static pthread_t g_thread;
 static int g_thread_running;
 static volatile int g_quitting;
 static char g_err[512];
+/* Handle lifetime: every API call holds the read lock (concurrent, never blocks other calls -> no deadlock with
+ * hooks); destroy() takes the write lock AFTER the event thread is joined, so no call can hit a freed handle. */
+static pthread_rwlock_t g_lock = PTHREAD_RWLOCK_INITIALIZER;
+#define RD_OR(ret) pthread_rwlock_rdlock(&g_lock); if (!g_ctx) { pthread_rwlock_unlock(&g_lock); return ret; }
+#define UNLOCK pthread_rwlock_unlock(&g_lock)
 
 #define SYMS(X) X(mpv_create) X(mpv_initialize) X(mpv_terminate_destroy) X(mpv_set_option_string) \
     X(mpv_set_option) X(mpv_command) X(mpv_set_property_string) X(mpv_set_property) \
@@ -114,15 +119,18 @@ static void *event_loop(void *arg) {
 
 JNIEXPORT jboolean JNICALL Java_com_termux_window_mpv_MpvBridge_create(JNIEnv *env, jclass c) {
     (void)env; (void)c;
-    if (!g_lib || g_ctx) return g_ctx != NULL;
-    g_ctx = p_mpv_create();
-    return g_ctx != NULL;
+    pthread_rwlock_wrlock(&g_lock);
+    if (g_lib && !g_ctx) g_ctx = p_mpv_create();
+    jboolean ok = g_ctx != NULL;
+    UNLOCK;
+    return ok;
 }
 
 JNIEXPORT jint JNICALL Java_com_termux_window_mpv_MpvBridge_initialize(JNIEnv *env, jclass c) {
     (void)env; (void)c;
-    if (!g_ctx) return MPV_ERROR_UNINITIALIZED;
+    RD_OR(MPV_ERROR_UNINITIALIZED)
     int r = p_mpv_initialize(g_ctx);
+    UNLOCK;
     if (r >= 0 && !g_thread_running) {
         g_thread_running = 1;
         g_quitting = 0;
@@ -141,34 +149,40 @@ JNIEXPORT void JNICALL Java_com_termux_window_mpv_MpvBridge_destroy(JNIEnv *env,
         pthread_join(g_thread, NULL);
         g_thread_running = 0;
     }
+    pthread_rwlock_wrlock(&g_lock);            /* waits for in-flight calls; none can start after this */
     p_mpv_terminate_destroy(g_ctx);
     g_ctx = NULL;
+    UNLOCK;
     if (g_surface) { (*env)->DeleteGlobalRef(env, g_surface); g_surface = NULL; }
 }
 
 JNIEXPORT jint JNICALL Java_com_termux_window_mpv_MpvBridge_setOptionString(JNIEnv *env, jclass c, jstring n, jstring v) {
     (void)c;
-    if (!g_ctx) return MPV_ERROR_UNINITIALIZED;
+    RD_OR(MPV_ERROR_UNINITIALIZED)
+    if (!n || !v) { UNLOCK; return MPV_ERROR_INVALID_PARAMETER; }
     const char *cn = (*env)->GetStringUTFChars(env, n, NULL), *cv = (*env)->GetStringUTFChars(env, v, NULL);
     int r = p_mpv_set_option_string(g_ctx, cn, cv);
     (*env)->ReleaseStringUTFChars(env, n, cn); (*env)->ReleaseStringUTFChars(env, v, cv);
+    UNLOCK;
     return r;
 }
 
 JNIEXPORT jint JNICALL Java_com_termux_window_mpv_MpvBridge_setPropertyString(JNIEnv *env, jclass c, jstring n, jstring v) {
     (void)c;
-    if (!g_ctx) return MPV_ERROR_UNINITIALIZED;
+    RD_OR(MPV_ERROR_UNINITIALIZED)
     const char *cn = (*env)->GetStringUTFChars(env, n, NULL), *cv = (*env)->GetStringUTFChars(env, v, NULL);
     int r = p_mpv_set_property_string(g_ctx, cn, cv);
     (*env)->ReleaseStringUTFChars(env, n, cn); (*env)->ReleaseStringUTFChars(env, v, cv);
+    UNLOCK;
     return r;
 }
 
 JNIEXPORT jstring JNICALL Java_com_termux_window_mpv_MpvBridge_getPropertyString(JNIEnv *env, jclass c, jstring n) {
     (void)c;
-    if (!g_ctx) return NULL;
+    RD_OR(NULL)
     const char *cn = (*env)->GetStringUTFChars(env, n, NULL);
     char *v = p_mpv_get_property_string(g_ctx, cn);
+    UNLOCK;
     (*env)->ReleaseStringUTFChars(env, n, cn);
     jstring r = jstr(env, v);
     if (v) p_mpv_free(v);
@@ -177,9 +191,9 @@ JNIEXPORT jstring JNICALL Java_com_termux_window_mpv_MpvBridge_getPropertyString
 
 JNIEXPORT jint JNICALL Java_com_termux_window_mpv_MpvBridge_command(JNIEnv *env, jclass c, jobjectArray args) {
     (void)c;
-    if (!g_ctx) return MPV_ERROR_UNINITIALIZED;
+    RD_OR(MPV_ERROR_UNINITIALIZED)
     jsize n = (*env)->GetArrayLength(env, args);
-    if (n > 31) return MPV_ERROR_INVALID_PARAMETER;
+    if (n > 31) { UNLOCK; return MPV_ERROR_INVALID_PARAMETER; }
     const char *a[32]; jstring js[32];
     for (jsize i = 0; i < n; i++) {
         js[i] = (*env)->GetObjectArrayElement(env, args, i);
@@ -188,27 +202,30 @@ JNIEXPORT jint JNICALL Java_com_termux_window_mpv_MpvBridge_command(JNIEnv *env,
     a[n] = NULL;
     int r = p_mpv_command(g_ctx, a);
     for (jsize i = 0; i < n; i++) { (*env)->ReleaseStringUTFChars(env, js[i], a[i]); (*env)->DeleteLocalRef(env, js[i]); }
+    UNLOCK;
     return r;
 }
 
 JNIEXPORT jint JNICALL Java_com_termux_window_mpv_MpvBridge_observe(JNIEnv *env, jclass c, jstring n, jint fmt) {
     (void)c;
-    if (!g_ctx) return MPV_ERROR_UNINITIALIZED;
+    RD_OR(MPV_ERROR_UNINITIALIZED)
     const char *cn = (*env)->GetStringUTFChars(env, n, NULL);
     int r = p_mpv_observe_property(g_ctx, 0, cn, (mpv_format)fmt);
     (*env)->ReleaseStringUTFChars(env, n, cn);
+    UNLOCK;
     return r;
 }
 
 /* Hand mpv a Surface (wid = global ref). Caller restores vo afterwards if it was "null". */
 JNIEXPORT jint JNICALL Java_com_termux_window_mpv_MpvBridge_setSurface(JNIEnv *env, jclass c, jobject surface) {
     (void)c;
-    if (!g_ctx) return MPV_ERROR_UNINITIALIZED;
+    RD_OR(MPV_ERROR_UNINITIALIZED)
     jobject old = g_surface;
     g_surface = surface ? (*env)->NewGlobalRef(env, surface) : NULL;
     int64_t wid = (int64_t)(intptr_t)g_surface;
     int r = p_mpv_set_option(g_ctx, "wid", MPV_FORMAT_INT64, &wid);
     if (old) (*env)->DeleteGlobalRef(env, old);
+    UNLOCK;
     return r;
 }
 
@@ -219,15 +236,18 @@ JNIEXPORT jstring JNICALL Java_com_termux_window_mpv_MpvBridge_errorString(JNIEn
 
 JNIEXPORT jint JNICALL Java_com_termux_window_mpv_MpvBridge_hookAdd(JNIEnv *env, jclass c, jstring n) {
     (void)c;
-    if (!g_ctx) return MPV_ERROR_UNINITIALIZED;
+    RD_OR(MPV_ERROR_UNINITIALIZED)
     const char *cn = (*env)->GetStringUTFChars(env, n, NULL);
     int r = p_mpv_hook_add(g_ctx, 0, cn, 0);
     (*env)->ReleaseStringUTFChars(env, n, cn);
+    UNLOCK;
     return r;
 }
 
 JNIEXPORT jint JNICALL Java_com_termux_window_mpv_MpvBridge_hookContinue(JNIEnv *env, jclass c, jlong id) {
     (void)env; (void)c;
-    if (!g_ctx) return MPV_ERROR_UNINITIALIZED;
-    return p_mpv_hook_continue(g_ctx, (uint64_t)id);
+    RD_OR(MPV_ERROR_UNINITIALIZED)
+    int rr_ = p_mpv_hook_continue(g_ctx, (uint64_t)id);
+    UNLOCK;
+    return rr_;
 }

@@ -24,7 +24,7 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
     static final String TAG = MpvBridge.TAG;
     private static final String A = "com.termux.window.action.";
     public static final String ACTION_PLAY = A + "PLAY", ACTION_PROBE = A + "PROBE", ACTION_STOP = A + "STOP",
-            ACTION_SHOW = A + "SHOW", ACTION_HIDE = A + "HIDE";
+            ACTION_SHOW = A + "SHOW", ACTION_HIDE = A + "HIDE", ACTION_TOGGLE_PAUSE = A + "TOGGLE_PAUSE";
     public static final String IPC_PATH = "/data/data/com.termux/files/usr/tmp/float-mpv.sock";
     public static final String LOG_PATH = "/data/data/com.termux/files/usr/tmp/float-mpv.log";
     // defaults from scope.md 2026-11-07 (Task 1 probe): zero-copy into GL; HDR auto-switch pending user OK
@@ -37,7 +37,11 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
 
     private static PlayerService instance;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private boolean mpvReady;
+    private volatile boolean mpvReady;
+    private boolean tearingDown;             // mpv being destroyed on the worker; PLAYs arriving now are queued
+    private Intent queuedPlay;
+    private Surface attachedSurface;         // only this surface's destroy may detach (relaunch overlap)
+    private volatile boolean paused;
     private volatile double aspect;          // 0 = no video
     private volatile double demuxW, demuxH, paramsAspect;
     private volatile boolean fileLoaded;
@@ -70,7 +74,15 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent == null ? null : intent.getAction();
         Log.i(TAG, "start #" + startId + " action=" + action);
-        if (ACTION_STOP.equals(action)) { shutdown(); return START_NOT_STICKY; }
+        if (ACTION_STOP.equals(action)) { queuedPlay = null; shutdown(); return START_NOT_STICKY; }
+        if (tearingDown) {                       // never touch a dying mpv: run the PLAY once teardown finished
+            if (ACTION_PLAY.equals(action) || ACTION_PROBE.equals(action)) { queuedPlay = intent; Log.i(TAG, "PLAY queued (teardown)"); }
+            return START_NOT_STICKY;
+        }
+        if (ACTION_TOGGLE_PAUSE.equals(action) && mpvReady) {
+            MpvBridge.command(new String[]{"cycle", "pause"});
+            return START_NOT_STICKY;
+        }
         if (ACTION_PLAY.equals(action) || ACTION_PROBE.equals(action)) {
             goForeground();
             if (ensureMpv(intent)) {
@@ -116,11 +128,15 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         android.content.IntentFilter f = new android.content.IntentFilter(Intent.ACTION_SCREEN_OFF);
         f.addAction(Intent.ACTION_SCREEN_ON);
         registerReceiver(screenReceiver, f);
+        // the receiver only reports changes: start from the real state (screen may already be off, e.g. a PLAY
+        // from comrade/IPC while the phone lies locked)
+        screenOff = !getSystemService(android.os.PowerManager.class).isInteractive();
         MpvBridge.observe("video-params/aspect", MpvBridge.FORMAT_DOUBLE);
         // Video decoding only runs while a surface is attached (vid=auto); otherwise vid=no. So the decoder always
         // starts with the GPU context present (hwdec works) and audio-only never decodes video.
         opt("vid", "no");
         MpvBridge.observe("media-title", MpvBridge.FORMAT_STRING);
+        MpvBridge.observe("pause", MpvBridge.FORMAT_FLAG);
         mpvReady = true;
         return true;
     }
@@ -152,9 +168,10 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
     void onSurfaceReady(Surface s) {
         if (!mpvReady) return;
         MpvBridge.attachSurface(s);
+        attachedSurface = s;
         surfaceAttached = true;
-        releaseHook("surface ready");
-        if (!screenOff) videoOn();
+        if (!screenOff) videoOn();               // before releasing a held load: a video-only file needs vid on
+        releaseHook(-1, "surface ready");
     }
 
     /** Decoder on (GPU context present). Re-enabling video otherwise waits for the next keyframe (seconds of blank
@@ -164,8 +181,10 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         if (fileLoaded) MpvBridge.command(new String[]{"seek", "0", "relative+exact"});
         Log.i(TAG, "video on");
     }
-    void onSurfaceGone() {
+    void onSurfaceGone(Surface s) {
         if (!mpvReady) return;
+        if (s != attachedSurface) { Log.i(TAG, "stale surfaceDestroyed ignored"); return; }
+        attachedSurface = null;
         surfaceAttached = false;
         MpvBridge.setPropertyString("vid", "no");     // release the decoder while the surface is still valid
         MpvBridge.detachSurface();
@@ -175,20 +194,30 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
     void onScreenGone() { Log.i(TAG, "screen gone"); }
 
     /**
-     * mpv teardown must NOT run on the main thread (hwdec/vo release needs the main looper -> deadlock/ANR,
-     * seen 2026-11-07). Tear down on a worker, then stop.
+     * Teardown on a worker: destroy() joins the event thread, and while that ran on the main thread STOP deadlocked
+     * (ANR 2026-11-07). Pending main-thread work (hook timeout, PiP relaunch, title refresh) is dropped first so
+     * nothing touches mpv while it dies; a PLAY that arrives meanwhile is queued and run afterwards.
      */
     private void shutdown() {
         PlayerActivity.finishIfShown();
-        if (!mpvReady) { stopForeground(true); stopSelf(); return; }
+        if (!mpvReady) { if (!tearingDown) { stopForeground(true); stopSelf(); } return; }
         mpvReady = false;
+        tearingDown = true;
+        main.removeCallbacksAndMessages(null);
+        synchronized (this) { pendingHook = -1; }
+        attachedSurface = null; surfaceAttached = false;
         try { unregisterReceiver(screenReceiver); } catch (IllegalArgumentException ignored) {}
         MpvBridge.setEventListener(null);
         new Thread(() -> {
             MpvBridge.detachSurface();
             MpvBridge.destroy();
             Log.i(TAG, "mpv destroyed");
-            main.post(() -> { stopForeground(true); stopSelf(); });
+            main.post(() -> {
+                tearingDown = false;
+                Intent q = queuedPlay; queuedPlay = null;
+                if (q != null) { Log.i(TAG, "running queued PLAY"); onStartCommand(q, 0, 0); }
+                else { stopForeground(true); stopSelf(); }
+            });
         }, "mpv-shutdown").start();
     }
 
@@ -199,28 +228,33 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
      * selected"). If it has video but no audio and no surface yet, hold loading until the surface exists (or 3 s).
      */
     @Override public void onHook(String name, long id) {
-        if (!"on_preloaded".equals(name)) { MpvBridge.hookContinue(id); return; }
-        readVideoTrack();
-        if (aspect > 0) main.post(this::showScreen);
-        boolean hasAudio = false;
-        int n = (int) num(MpvBridge.getPropertyString("track-list/count"));
-        for (int t = 0; t < n; t++) if ("audio".equals(MpvBridge.getPropertyString("track-list/" + t + "/type"))) hasAudio = true;
-        synchronized (this) {
-            if (aspect > 0 && !hasAudio && !surfaceAttached) {
-                pendingHook = id;
-                Log.i(TAG, "video-only file: waiting for the surface");
-                main.postDelayed(() -> releaseHook("timeout"), 3000);
-                return;
+        boolean held = false;
+        try {                                    // every path continues the hook exactly once (else mpv blocks forever)
+            if (!"on_preloaded".equals(name)) return;
+            readVideoTrack();
+            if (aspect > 0) main.post(() -> { if (mpvReady) showScreen(); });
+            boolean hasAudio = false;
+            int n = (int) num(MpvBridge.getPropertyString("track-list/count"));
+            for (int t = 0; t < n; t++) if ("audio".equals(MpvBridge.getPropertyString("track-list/" + t + "/type"))) hasAudio = true;
+            synchronized (this) {
+                if (aspect > 0 && !hasAudio && !surfaceAttached && mpvReady) {
+                    pendingHook = id; held = true;
+                    Log.i(TAG, "video-only file: waiting for the surface");
+                    main.postDelayed(() -> releaseHook(id, "timeout"), 3000);
+                    return;
+                }
             }
+            if (aspect > 0 && !hasAudio && surfaceAttached && !screenOff) MpvBridge.setPropertyString("vid", "auto");
+        } finally {
+            if (!held) MpvBridge.hookContinue(id);
         }
-        if (aspect > 0 && !hasAudio) MpvBridge.setPropertyString("vid", "auto");
-        MpvBridge.hookContinue(id);
     }
 
-    private synchronized void releaseHook(String why) {
-        if (pendingHook < 0) return;
+    /** Continue a held load (expectId -1 = whichever is held). Never turns video on by itself: without a surface
+     *  (timeout, e.g. phone locked) a video-only file then just ends instead of software-decoding into nothing. */
+    private synchronized void releaseHook(long expectId, String why) {
+        if (!mpvReady || pendingHook < 0 || (expectId >= 0 && pendingHook != expectId)) return;
         long id = pendingHook; pendingHook = -1;
-        MpvBridge.setPropertyString("vid", "auto");
         MpvBridge.hookContinue(id);
         Log.i(TAG, "load continued (" + why + ")");
     }
@@ -230,10 +264,18 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         if (id == MpvBridge.EVENT_FILE_LOADED) { fileLoaded = true; Log.i(TAG, "file-loaded"); readVideoTrack(); }
         else if (id == MpvBridge.EVENT_START_FILE) { fileLoaded = false; demuxW = demuxH = paramsAspect = 0; publishAspect(); }
         else if (id == MpvBridge.EVENT_END_FILE) Log.i(TAG, "end-file");
+        else if (id == MpvBridge.EVENT_SHUTDOWN && mpvReady) {   // mpv quit by itself (e.g. "quit" over IPC)
+            Log.i(TAG, "mpv quit -> stopping service");
+            main.post(this::shutdown);
+        }
     }
 
     @Override public void onProperty(String name, String value) {
         if ("video-params/aspect".equals(name)) { paramsAspect = num(value); publishAspect(); }
+        else if ("pause".equals(name)) {
+            paused = "yes".equals(value);
+            main.post(() -> { if (mpvReady) getSystemService(NotificationManager.class).notify(NOTIF_ID, notification()); });
+        }
         else if ("media-title".equals(name) && value != null) {
             title = value;
             main.post(() -> { if (mpvReady) getSystemService(NotificationManager.class).notify(NOTIF_ID, notification()); });
@@ -288,6 +330,15 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         }
         PendingIntent show = PendingIntent.getService(this, 0, new Intent(this, PlayerService.class).setAction(ACTION_SHOW),
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        // Interim controls until the MediaSession (build step 5): music has no player screen yet.
+        PendingIntent toggle = PendingIntent.getService(this, 1, new Intent(this, PlayerService.class).setAction(ACTION_TOGGLE_PAUSE),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        PendingIntent stop = PendingIntent.getService(this, 2, new Intent(this, PlayerService.class).setAction(ACTION_STOP),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        b.addAction(new Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(this,
+                paused ? android.R.drawable.ic_media_play : android.R.drawable.ic_media_pause), paused ? "Play" : "Pause", toggle).build());
+        b.addAction(new Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(this,
+                android.R.drawable.ic_menu_close_clear_cancel), "Stop", stop).build());
         return b.setSmallIcon(R.drawable.ic_foreground).setContentTitle(title).setOngoing(true).setContentIntent(show).build();
     }
 

@@ -185,6 +185,6 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
     @Override public void surfaceDestroyed(SurfaceHolder h) {
         L("surfaceDestroyed vis=" + surfaceView.getVisibility() + " winVis=" + getWindow().getDecorView().getVisibility());
         PlayerService s = PlayerService.get();
-        if (s != null) s.onSurfaceGone();
+        if (s != null) s.onSurfaceGone(h.getSurface());
     }
 }

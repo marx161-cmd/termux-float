@@ -27,10 +27,12 @@ public class OpenActivity extends Activity {
                     Log.e(PlayerService.TAG, "open " + uri + ": " + e);
                 }
             } else if ("file".equals(uri.getScheme())) {
-                target = uri.getPath();
-            } else {
-                target = uri.toString();       // http(s) etc.: mpv handles it
+                target = sharedStoragePath(uri.getPath());
+            } else if ("http".equals(uri.getScheme()) || "https".equals(uri.getScheme())) {
+                target = uri.toString();
             }
+            // Anything else is refused: this activity is exported, and mpv runs as the system UID - "fdclose://",
+            // "av://lavfi:" etc. from another app must never reach it (final review 2026-11-08).
         }
         Log.i(PlayerService.TAG, "VIEW " + uri + " -> " + target);
         if (target != null) {
@@ -38,5 +40,16 @@ public class OpenActivity extends Activity {
         }
         finish();
         overridePendingTransition(0, 0);
+    }
+
+    /** file:// only for shared storage (canonical path, so "../" tricks don't escape). */
+    private static String sharedStoragePath(String p) {
+        if (p == null) return null;
+        try {
+            String c = new java.io.File(p).getCanonicalPath();
+            if (c.startsWith("/sdcard/") || c.startsWith("/storage/") || c.startsWith("/data/media/")) return c;
+        } catch (java.io.IOException ignored) {}
+        Log.w(PlayerService.TAG, "refused file path " + p);
+        return null;
     }
 }
