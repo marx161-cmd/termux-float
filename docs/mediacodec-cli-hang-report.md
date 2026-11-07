@@ -133,3 +133,23 @@ does the right setup lazily on first `AMediaCodec_*` use; shells fork constantly
 setup in every process if avoidable). Rebuilding ffmpeg/mpv is possible but not preferred. Root is
 available. The final mpv-based player will run inside an app process (JVM present), so this is
 mainly about the command-line case.
+
+---
+
+## RESOLVED 2026-11-07 — two copies of libbinder (Termux `libandroid-stub` linker namespaces)
+
+Gemini's HIDL/hwbinder theory did not fit: the hung process never opened `/dev/hwbinder`, and the
+stuck buffer pool was the AIDL one (`libstagefright_aidl_bufferpool2.so`).
+
+Real cause: Termux's `libandroid-stub` package ships forwarder libs `$PREFIX/lib/libmediandk.so` and
+`$PREFIX/lib/libbinder_ndk.so`, which load the real system libraries through `libtermux-platform-ns.so`
+in a **separate linker namespace**. The process then holds **two copies** of `libbinder.so` /
+`libbinder_ndk.so` (two `/dev/binder` fds, two `r-xp` mappings of each). The probe's
+`dlopen("libbinder_ndk.so")` started a thread pool on the default-namespace copy; libmediandk's
+Codec2 client uses the platform-namespace copy, which still had none.
+
+Fix: start the pool through the forwarder, `dlopen("$PREFIX/lib/libbinder_ndk.so")` →
+`ABinderProcess_setThreadPoolMaxThreadCount(4)` + `ABinderProcess_startThreadPool()`. Result: mpv
+hardware decode PASS for H.264, HEVC 10-bit, VP9, AV1 HDR10, plus seek and SIGTERM; ffmpeg
+`h264_mediacodec` decode AND encode PASS; VVC falls back to software. Known limit: in ByteBuffer
+(copy) mode Codec2 returns 8-bit (`YUV420Flexible`) for 10-bit content; HDR tags (BT.2020/PQ) survive.
