@@ -6,3 +6,4 @@ release/
 
 local.properties
 github.properties
+tests/pixel/fixtures/

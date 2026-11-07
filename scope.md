@@ -93,3 +93,16 @@ prefix, linked against the monster ffmpeg build (ffmpeg master, sonames 63).
 class + manifest entry) when the terminal is replaced; later goal = screensaver
 video playback through the same mpv service. Not part of v1 build order; own entry
 when picked up.
+
+---
+
+## 2026-11-07 — MediaCodec hang: root fix = termux-binder-pool (user: "solve this at the root")
+
+Cause (to be proven by plan 1, Task 1): programs started from Termux are separate
+native processes with 0 binder threads (verified: Termux app 15, its bash child 0),
+so MediaCodec callbacks never arrive. Fix for ALL Termux programs, not per program:
+new preload package `termux-binder-pool` (LD_PRELOAD via profile.d, after
+termux-exec) that starts the binder thread pool lazily, only when a process first
+calls a callback-receiving NDK API (MediaCodec/ImageReader/Camera). Not eager:
+shells fork constantly and binder is not fork-safe. Replaces the earlier idea of
+patching ffmpeg (no ffmpeg rebuild). Execution: inline, this session.

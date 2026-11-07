@@ -4,7 +4,7 @@
 
 **Goal:** Termux mpv/libmpv with working MediaCodec hardware decode and Android GPU contexts, installed on the Pixel as a homelab-repo `.deb`.
 
-**Architecture:** Two recipe changes in the ffmpeg-master termux-packages worktree: (1) ffmpeg gets the MediaCodec hang fix at the shared layer (so ffmpeg CLI and libmpv both benefit), (2) mpv stops masking Android and enables GL/EGL-Android, Vulkan and `android-media-ndk`. Each is proven on the phone by a fixture-driven shell test before the next.
+**Architecture:** Two recipe changes in the ffmpeg-master termux-packages worktree: (1) a new tiny preload package, `termux-binder-pool`, gives every Termux program callback (binder) threads on demand — the MediaCodec hang fix at the root, no ffmpeg rebuild, (2) mpv stops masking Android and enables GL/EGL-Android, Vulkan and `android-media-ndk`. Each is proven on the phone by a fixture-driven shell test before the next.
 
 **Tech Stack:** termux-packages build system (docker `ghcr.io/termux/package-builder`), FFmpeg master b6d737a4, mpv 0.41.0, NDK, bash test script on the Pixel.
 
@@ -69,26 +69,34 @@ Known: `mpv --hwdec=mediacodec-copy --vo=null` hangs on H.264 (2026-11-07); ffmp
 
 - [ ] **Step 5: Probe the hypothesis** — `binderpool-shim.c`: a `__attribute__((constructor))` that `dlopen("libbinder_ndk.so")` and calls `ABinderProcess_startThreadPool()`. Build with NDK clang (`--target=aarch64-linux-android29 -shared -fPIC`), push, rerun Step 3 with `LD_PRELOAD=<shim>`.
   - Hardware cases PASS → hypothesis confirmed, go to Task 2.
+  (Root fix goes in Task 2; the shim stays a throwaway probe.)
   - Still hanging → **STOP**, report the stack from Step 4 to the user. The Task 2 fix is wrong; re-plan with them before continuing.
 
 - [ ] **Step 6: Commit** (termux-float repo) `tests/pixel/make-fixtures.sh tests/pixel/mpv-hwdec-test.sh tests/pixel/binderpool-shim.c tests/pixel/logs/hang-stack-20261107.txt .gitignore`, message `tests: mpv/ffmpeg MediaCodec hwdec test + hang root cause`.
 
-### Task 2: ffmpeg rev 4 — binder thread pool for the NDK MediaCodec path
+### Task 2: termux-binder-pool — lazy callback threads for every Termux program (root fix)
+
+Decided with the user 2026-11-07 (replaces the earlier ffmpeg-patch idea): fix it once for all Termux programs, not per program.
 
 **Files:**
-- Create: `termux-packages/packages/ffmpeg/libavcodec-mediacodec_wrapper.c-binder-threadpool.patch`
-- Modify: `termux-packages/packages/ffmpeg/build.sh` (`TERMUX_PKG_REVISION` 3 → 4)
-- Modify: `termux-packages/packages/ffmpeg/scope.md` (append dated entry)
+- Create: `termux-packages/packages/termux-binder-pool/build.sh`
+- Create: `termux-packages/packages/termux-binder-pool/binder-pool.c` → `$PREFIX/lib/libtermux-binder-pool.so`
+- Create: `termux-packages/packages/termux-binder-pool/binder-pool.sh` → `$PREFIX/etc/profile.d/binder-pool.sh`
+- Create: `termux-packages/packages/termux-binder-pool/scope.md`
+- Modify: `termux-float/tests/pixel/mpv-hwdec-test.sh` (cases `lazy`, `fork`)
 
 **Interfaces:**
-- Consumes: Task 1 result (confirmed hypothesis), `mpv-hwdec-test.sh --ffmpeg`.
-- Produces: `ffmpeg 9.1~git20261029-4` installed on the Pixel; every NDK `AMediaCodec` create in libavcodec first ensures a binder thread pool.
+- Consumes: Task 1 result (confirmed hypothesis).
+- Produces: every program started from a Termux login shell has `libtermux-binder-pool.so` in `LD_PRELOAD` (after `libtermux-exec-ld-preload.so`); a binder thread pool is started in a process **only** on its first call to a callback-receiving NDK API.
 
-- [ ] **Step 1: Write the patch** — in `libavcodec/mediacodec_wrapper.c`, in the NDK codec create path (`mediacodec_ndk_create*` / `ff_AMediaCodec_create*` when the NDK backend is selected), call a `static void ensure_binder_threadpool(void)` guarded by `pthread_once`: `dlopen("libbinder_ndk.so", RTLD_NOW)` → `dlsym("ABinderProcess_startThreadPool")` → call if found. `dlopen` (not a link-time dependency) so nothing changes for API < 29 or in JVM processes where the pool already exists (the call is idempotent there).
-- [ ] **Step 2: Build** with the Global Constraints command for `ffmpeg`. Expected: `output/ffmpeg_9.1~git20261029-4_aarch64.deb`; `strings` of the deb's `libavcodec.so.63*` contains `ABinderProcess_startThreadPool`.
-- [ ] **Step 3: Publish + install** — copy to `~/local-repo/termux-custom/ffmpeg-master-monster-20261030/` (+ SHA256SUMS), regenerate the index, on the Pixel `apt update && apt install ffmpeg` (pin 1001 already covers it). Check `ffmpeg -version` reports rev 4.
-- [ ] **Step 4: Run the test without the shim** — `mpv-hwdec-test.sh --ffmpeg` in `tmux -L lab` and over SSH. Expected: all PASS (repo mpv already links our ffmpeg). Also rerun `~/tests/termux/ffmpeg-stage2-test.sh` → all OK (no regression).
-- [ ] **Step 5: Commit** (termux-packages, branch `marx/ffmpeg-master-monster`) the patch, `build.sh`, and a `scope.md` entry: "2026-11-07 — rev 4: MediaCodec CLI hang fixed (binder thread pool); open item closed". Message `ffmpeg: rev 4 - start binder thread pool for NDK MediaCodec`.
+- [ ] **Step 1: Add the failing cases to the test** — `lazy`: a plain `bash -c 'sleep 2'` started from a login shell has 0 `binder` threads in `/proc/<pid>/task/*/comm`. `fork`: `bash -c 'mpv ... h264 --frames=50 & wait'` (mpv as a child of a shell) PASSES with hardware decoding. Default runs no longer set any `LD_PRELOAD` by hand. Run: `lazy` PASS, hardware cases FAIL `hang`.
+- [ ] **Step 2: Write `binder-pool.c`** — interposes (same signature, forwards via `dlsym(RTLD_NEXT, name)`), each first calling `static void ensure_pool(void)` under `pthread_once`:
+  `AMediaCodec_createDecoderByType`, `AMediaCodec_createEncoderByType`, `AMediaCodec_createCodecByName`, `AMediaCodec_createDecoderByTypeForClient`, `AMediaCodec_createEncoderByTypeForClient`, `AMediaCodec_createCodecByNameForClient`, `AImageReader_new`, `AImageReader_newWithUsage`, `ACameraManager_create`.
+  `ensure_pool`: `dlopen("libbinder_ndk.so", RTLD_NOW)` → `ABinderProcess_startThreadPool()` (idempotent; harmless inside app processes). No link-time dependency on libmediandk/libcamera2ndk/libbinder_ndk, so programs that never call these stay unaffected.
+- [ ] **Step 3: `binder-pool.sh`** appends `$PREFIX/lib/libtermux-binder-pool.so` to `LD_PRELOAD` if not already present (space-separated, keeps termux-exec first).
+- [ ] **Step 4: Recipe** `build.sh` — version `0.1.0`, compiles with `$CC -shared -fPIC -O2 -ldl`, installs both files; `TERMUX_PKG_DEPENDS="termux-exec"`. Build with the Global Constraints command → `output/termux-binder-pool_0.1.0_aarch64.deb`.
+- [ ] **Step 5: Install + test** — install the deb on the Pixel, open a NEW login shell (new `tmux -L lab` window and a new SSH session), run `mpv-hwdec-test.sh --ffmpeg` in both → all PASS incl. `lazy` and `fork`; `~/tests/termux/ffmpeg-stage2-test.sh` all OK (no regression).
+- [ ] **Step 6: Commit** (termux-packages, `marx/ffmpeg-master-monster`) `packages/termux-binder-pool/`, and (termux-float) the test changes. Message `termux-binder-pool: lazy binder thread pool for NDK media/camera callbacks`.
 
 ### Task 3: mpv rev 7 — Android GPU contexts + android-media-ndk
 
@@ -97,7 +105,7 @@ Known: `mpv --hwdec=mediacodec-copy --vo=null` hangs on H.264 (2026-11-07); ffmp
 - Create: `termux-packages/packages/mpv/scope.md`
 
 **Interfaces:**
-- Consumes: ffmpeg rev 4 (build dependency resolves to it in the builder: build ffmpeg rev 4 first in the same container, `-i` installs it).
+- Consumes: ffmpeg rev 3 as installed (unchanged); `termux-binder-pool` installed on the Pixel for the hardware cases.
 - Produces for the Float plan: `libmpv.so` exporting `mpv_create`, `mpv_render_context_create`; `--gpu-context=help` lists `android`; `--vo=help` lists `mediacodec_embed`; option `wid` accepts an Android Surface (set via JNI by the host app).
 
 - [ ] **Step 1: Write the expected-capability check into `mpv-hwdec-test.sh`** — new case `caps`: `mpv --gpu-context=help` contains `android`; `mpv --vo=help` contains `mediacodec_embed` and `gpu-next`; `nm -D $PREFIX/lib/libmpv.so` contains `mpv_render_context_create`. Run it now → FAIL `caps` (current mpv).
@@ -115,9 +123,9 @@ Known: `mpv --hwdec=mediacodec-copy --vo=null` hangs on H.264 (2026-11-07); ffmp
 - Modify: `~/homelab/docs-consolidated/50-android-builds.md`, `~/homelab/docs-consolidated/80-pixel-apps.md`
 - Modify: `termux-float/scope.md` (append)
 
-- [ ] **Step 1: Publish** the mpv deb + SHA256SUMS + recipe copy, regenerate `Packages(.gz)`.
-- [ ] **Step 2: Pin** — add `Package: mpv` / `Pin: release o=homelab`-style stanza matching the existing ffmpeg one, priority 1001.
+- [ ] **Step 1: Publish** the mpv and termux-binder-pool debs + SHA256SUMS + recipe copy, regenerate `Packages(.gz)`.
+- [ ] **Step 2: Pin** — add `Package: mpv termux-binder-pool` / `Pin: release o=homelab`-style stanza matching the existing ffmpeg one, priority 1001.
 - [ ] **Step 3: Reinstall from the repo** — `apt update && apt install --reinstall mpv` → version `0.41.0-7`.
 - [ ] **Step 4: Upgrade-safety check** — `apt-cache policy mpv ffmpeg` shows the homelab versions as candidates at 1001; `apt upgrade --simulate` would not replace either.
-- [ ] **Step 5: Docs** — 50: mpv recipe line + build note; 80: replace "MediaCodec encoders hang from the CLI" with the fix (rev 4) and list mpv rev 7 capabilities; float `scope.md`: dated entry "build step 1 done" with the test result line.
+- [ ] **Step 5: Docs** — 50: mpv recipe line + build note; 80: replace "MediaCodec encoders hang from the CLI" with the fix (`termux-binder-pool`, login shells only) and list mpv rev 7 capabilities; ffmpeg `scope.md`: dated entry closing the open item; float `scope.md`: dated entry "build step 1 done" with the test result line.
 - [ ] **Step 6: Commit** float `scope.md` (termux-float repo). `docs-consolidated` is not a git repo → nothing to commit there.
