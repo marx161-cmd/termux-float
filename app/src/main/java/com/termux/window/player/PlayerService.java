@@ -43,6 +43,20 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
     private volatile boolean fileLoaded;
     private long pendingHook = -1;           // on_preloaded hook held until a surface exists (video-only files)
     private boolean surfaceAttached;
+    private boolean screenOff;
+    /** Screen off -> audio at once (Android stops the activity only seconds later); on -> video if still shown. */
+    private final android.content.BroadcastReceiver screenReceiver = new android.content.BroadcastReceiver() {
+        @Override public void onReceive(android.content.Context c, Intent i) {
+            if (!mpvReady) return;
+            if (Intent.ACTION_SCREEN_OFF.equals(i.getAction())) {
+                screenOff = true;
+                if (surfaceAttached) { MpvBridge.setPropertyString("vid", "no"); Log.i(TAG, "screen off -> audio"); }
+            } else if (Intent.ACTION_SCREEN_ON.equals(i.getAction())) {
+                screenOff = false;
+                if (surfaceAttached) { videoOn(); Log.i(TAG, "screen on -> video"); }
+            }
+        }
+    };
     private String title = "Float player";
     private Listener ui;
 
@@ -63,7 +77,9 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
                 String uri = intent.getStringExtra("uri");
                 if (uri == null && intent.getData() != null) uri = intent.getData().toString();
                 if (uri != null) play(uri);
-                showScreen();
+                else showScreen();
+                // with a file: the screen is shown from the on_preloaded hook, and only if it has video
+                // (audio-only = no screen until there are controls to show; an empty see-through screen blocks touches)
             }
         } else if (ACTION_SHOW.equals(action) && mpvReady) {
             showScreen();
@@ -97,6 +113,9 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         if (r < 0) { Log.e(TAG, "mpv_initialize: " + MpvBridge.errorString(r)); return false; }
         MpvBridge.setEventListener(this);
         MpvBridge.hookAdd("on_preloaded");   // tracks known, streams not yet selected
+        android.content.IntentFilter f = new android.content.IntentFilter(Intent.ACTION_SCREEN_OFF);
+        f.addAction(Intent.ACTION_SCREEN_ON);
+        registerReceiver(screenReceiver, f);
         MpvBridge.observe("video-params/aspect", MpvBridge.FORMAT_DOUBLE);
         // Video decoding only runs while a surface is attached (vid=auto); otherwise vid=no. So the decoder always
         // starts with the GPU context present (hwdec works) and audio-only never decodes video.
@@ -134,10 +153,14 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         if (!mpvReady) return;
         MpvBridge.attachSurface(s);
         surfaceAttached = true;
-        MpvBridge.setPropertyString("vid", "auto");   // decoder starts now, with the GPU context present
         releaseHook("surface ready");
-        // Re-enabling video otherwise waits for the next keyframe (seconds of blank picture). An exact seek to the
-        // current position restarts decoding at the previous keyframe and catches up at once.
+        if (!screenOff) videoOn();
+    }
+
+    /** Decoder on (GPU context present). Re-enabling video otherwise waits for the next keyframe (seconds of blank
+     *  picture): an exact seek to the current position restarts at the previous keyframe and catches up at once. */
+    private void videoOn() {
+        MpvBridge.setPropertyString("vid", "auto");
         if (fileLoaded) MpvBridge.command(new String[]{"seek", "0", "relative+exact"});
         Log.i(TAG, "video on");
     }
@@ -159,6 +182,7 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         PlayerActivity.finishIfShown();
         if (!mpvReady) { stopForeground(true); stopSelf(); return; }
         mpvReady = false;
+        try { unregisterReceiver(screenReceiver); } catch (IllegalArgumentException ignored) {}
         MpvBridge.setEventListener(null);
         new Thread(() -> {
             MpvBridge.detachSurface();
@@ -177,6 +201,7 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
     @Override public void onHook(String name, long id) {
         if (!"on_preloaded".equals(name)) { MpvBridge.hookContinue(id); return; }
         readVideoTrack();
+        if (aspect > 0) main.post(this::showScreen);
         boolean hasAudio = false;
         int n = (int) num(MpvBridge.getPropertyString("track-list/count"));
         for (int t = 0; t < n; t++) if ("audio".equals(MpvBridge.getPropertyString("track-list/" + t + "/type"))) hasAudio = true;

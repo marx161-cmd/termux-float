@@ -23,6 +23,7 @@ import android.widget.FrameLayout;
  */
 public class PlayerActivity extends Activity implements SurfaceHolder.Callback, PlayerService.Listener {
     static final String EXTRA_ENTER_PIP = "enter_pip";
+    private static long lastRelaunch;
     private static PlayerActivity shown;
     private SurfaceView surfaceView;
     private FrameLayout root;
@@ -83,8 +84,14 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
         L("stop pip=" + isInPipCompat() + " finishing=" + isFinishing());
         // Pushed to the background WITHOUT PiP (gesture home via the launcher's FallbackSwipeHandler refuses PiP
         // requests, 2026-11-07): re-open straight into PiP. Not when the screen just turned off.
+        // Guards (relaunch LOOP seen 2026-11-08 when the screen came on under the lock screen): never while locked,
+        // at most once per 5 s; a relaunched player that is pushed back again without PiP stays audio-only.
         android.os.PowerManager pm = getSystemService(android.os.PowerManager.class);
-        if (!isFinishing() && !isInPipCompat() && aspect > 0 && pm.isInteractive() && Build.VERSION.SDK_INT >= 33) {
+        android.app.KeyguardManager km = getSystemService(android.app.KeyguardManager.class);
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (!isFinishing() && !isInPipCompat() && aspect > 0 && pm.isInteractive() && !km.isKeyguardLocked()
+                && now - lastRelaunch > 5000 && Build.VERSION.SDK_INT >= 33) {
+            lastRelaunch = now;
             PlayerService s0 = PlayerService.get();
             if (s0 != null) {
                 L("left without PiP -> relaunch into PiP");

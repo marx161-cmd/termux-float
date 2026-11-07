@@ -22,8 +22,9 @@ ffmpeg -hide_banner -loglevel error -y -f lavfi -i "testsrc2=size=1280x2856:rate
 enc $(src 1920x1080 30) -c:v libx264 -pix_fmt yuv420p10le -c:a aac "$OUT/h264hi10_1080p.mp4"
 enc $(src 1920x1080 30) -c:v libvpx-vp9 -deadline realtime -cpu-used 8 -pix_fmt yuv420p -c:a libopus "$OUT/vp9_1080p.webm"
 
+ffmpeg -hide_banner -loglevel error -y -f lavfi -i "sine=frequency=330:duration=90" -c:a libopus -b:a 96k "$OUT/tone.opus"   # audio-only
 ssh -p 8022 "$PHONE" "mkdir -p $DEST"
-scp -q -P 8022 "$OUT"/*.mp4 "$OUT"/*.mkv "$OUT"/*.webm "$PHONE:$DEST/"
+scp -q -P 8022 "$OUT"/*.mp4 "$OUT"/*.mkv "$OUT"/*.webm "$OUT"/*.opus "$PHONE:$DEST/"
 ssh -p 8022 "$PHONE" "cd $DEST && ffmpeg -hide_banner -loglevel error -y -i h264_1080p.mp4 -c:v libvvenc -preset faster -c:a copy vvc_1080p.mkv"
 
 ssh -p 8022 "$PHONE" "cd $DEST && for f in *; do printf '%s ' \$f; ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,pix_fmt,width,height,color_transfer -of csv=p=0 \$f; done"

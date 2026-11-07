@@ -80,7 +80,7 @@ def wait_for(fn, secs, step=0.5):
         if v:
             return v
         time.sleep(step)
-    return None
+    return fn() or None       # one last look: a single slow dumpsys/IPC call can eat the whole window
 
 
 def service_running():
@@ -403,6 +403,135 @@ def case_video_only():
 
 CASES.update({"video_only": case_video_only, "view_file": case_view_file, "content_uri": case_content_uri, "replace": case_replace,
               "rapid_replace": case_rapid_replace, "no_task": case_no_task})
+
+
+# ---------------- Task 4: audio mode (video decoder off) + battery ----------------
+def hw_video_codecs():
+    p = sh("su -c 'pidof com.termux.window'").strip()
+    if not p: return 0
+    out = sh("dumpsys media.resource_manager", root=True)
+    blk = out.split(f"Pid: {p}\n", 1)[1].split("    Pid: ", 1)[0] if f"Pid: {p}\n" in out else ""
+    return blk.count("hw-video-codec:[]:1") // 2 if "battery/hw-video-codec" in blk else blk.count("hw-video-codec")
+
+
+def vid_off():
+    v = prop("vid")
+    return v in (False, "no")
+
+
+def looping(fixture="h264_1080p.mp4"):
+    ok = fresh(fixture)
+    ipc("set_property", "loop-file", "inf")
+    return ok
+
+
+def case_hide_audio():
+    if not looping(): result("FAIL", "hide_audio", "not playing"); return
+    before = hw_video_codecs()
+    service("HIDE"); time.sleep(2)
+    after = hw_video_codecs()
+    adv, a, b = advancing()
+    tracks = prop("current-tracks/video/id")
+    if not vid_off(): result("FAIL", "hide_audio", f"vid={prop('vid')}")
+    elif tracks is not None: result("FAIL", "hide_audio", f"video track still selected ({tracks})")
+    elif after >= before or after != 0: result("FAIL", "hide_audio", f"hw video codecs {before}->{after}")
+    elif not adv: result("FAIL", "hide_audio", f"audio stopped {a}->{b}")
+    else: result("PASS", "hide_audio", f"vid=no, hw video codecs {before}->{after}, audio advancing")
+    stop()
+
+
+def case_video_resume(hidden_secs="15"):
+    if not looping("vp9_1080p.webm"): result("FAIL", "video_resume", "not playing"); return
+    service("HIDE"); time.sleep(int(hidden_secs))
+    service("SHOW")
+    ok = wait_for(lambda: not vid_off() and (prop("estimated-frame-number") is not None), 6)
+    time.sleep(1)                                   # let the exact seek settle
+    vt, apos = prop("time-pos") or 0, prop("audio-pts")
+    apos = vt if apos is None else apos
+    f0 = prop("estimated-frame-number") or 0; time.sleep(1.5); f1 = prop("estimated-frame-number") or 0
+    if not ok: result("FAIL", "video_resume", "video did not come back")
+    elif f1 == f0: result("FAIL", "video_resume", f"picture frozen at frame {f0}")
+    elif abs(vt - apos) > 1.0: result("FAIL", "video_resume", f"video {vt:.2f} vs audio {apos:.2f}")
+    else: result("PASS", "video_resume", f"after {hidden_secs}s hidden: video back, frames {f0}->{f1}, A/V {vt:.2f}/{apos:.2f}")
+    stop()
+
+
+def screen_off_on():
+    sh("input keyevent KEYCODE_SLEEP")
+    mid = wait_for(vid_off, 3)                       # audio mode must follow the screen within 3 s
+    sh("input keyevent KEYCODE_WAKEUP")
+    return mid
+
+
+def case_screen_cycle():
+    if not looping(): result("FAIL", "screen_cycle", "not playing"); return
+    mid = screen_off_on()
+    back = wait_for(lambda: not vid_off(), 40)        # needs unlock (PiP/players hidden on the lock screen)
+    result("PASS" if mid and back else "FAIL", "screen_cycle", f"screen off: vid off={mid}; after on+unlock: video back={bool(back)}")
+    stop()
+
+
+def case_screen_cycle_hidden():
+    if not looping(): result("FAIL", "screen_cycle_hidden", "not playing"); return
+    service("HIDE"); time.sleep(2)
+    screen_off_on(); time.sleep(8)
+    adv, a, b = advancing()
+    result("PASS" if vid_off() and adv else "FAIL", "screen_cycle_hidden", f"stays audio: vid off={vid_off()}, audio {a:.1f}->{b:.1f}")
+    stop()
+
+
+def case_audio_file():
+    sh("/system/bin/am force-stop " + PKG); time.sleep(1)
+    view("file://" + FIX + "tone.opus", "audio/ogg")
+    ok = wait_for(lambda: (prop("time-pos") or 0) > 1, 15)
+    shown = "PlayerActivity" in sh("dumpsys activity activities | grep -i resumed")
+    codecs = hw_video_codecs()
+    if not ok: result("FAIL", "audio_file", "not playing")
+    elif shown: result("FAIL", "audio_file", "player screen shown for an audio file (no controls yet -> blocks touches)")
+    elif codecs: result("FAIL", "audio_file", f"{codecs} hw video codecs")
+    else: result("PASS", "audio_file", "plays, no screen, no video codec")
+    stop()
+
+
+def cpu_ticks():
+    p = sh("su -c 'pidof com.termux.window'").strip()
+    st = sh(f"cat /proc/{p}/stat", root=True).split(")")[-1].split()
+    return int(st[11]) + int(st[12])   # utime + stime (fields 14, 15)
+
+
+def case_battery(secs="60"):
+    secs = int(secs)
+    # A: a 4K AV1 video in audio mode (screen gone, decoder off)
+    if not looping("av1_hdr10_2160p.mkv"): result("FAIL", "battery", "not playing"); return
+    ipc("set_property", "volume", 5)                # quiet: the user may be near the phone
+    service("HIDE"); time.sleep(3)
+    t0 = cpu_ticks(); time.sleep(secs); va = cpu_ticks() - t0
+    layer = "SurfaceView[com.termux.window" in sh("dumpsys SurfaceFlinger --list", root=True)
+    stop()
+    # B: plain audio file
+    sh("/system/bin/am force-stop " + PKG); time.sleep(1)
+    view("file://" + FIX + "tone.opus", "audio/ogg"); wait_for(lambda: (prop("time-pos") or 0) > 1, 15)
+    ipc("set_property", "loop-file", "inf"); ipc("set_property", "volume", 5); time.sleep(2)
+    t0 = cpu_ticks(); time.sleep(secs); au = cpu_ticks() - t0
+    stop()
+    ratio = va / max(au, 1)
+    msg = f"CPU over {secs}s: video-in-audio-mode {va} ticks ({va/secs:.1f}%), tone {au} ticks ({au/secs:.1f}%), ratio {ratio:.2f}; GPU layer while hidden={layer}"
+    result("PASS" if ratio <= 1.5 and not layer else "FAIL", "battery", msg)
+
+
+def case_relaunch_no_loop():
+    """Screen off then on under the lock screen while full screen: at most one PiP relaunch, never a loop."""
+    if not looping(): result("FAIL", "relaunch_no_loop", "not playing"); return
+    sh("logcat -c")
+    sh("input keyevent KEYCODE_SLEEP"); time.sleep(1); sh("input keyevent KEYCODE_WAKEUP"); time.sleep(10)
+    n = logcat().count("relaunch into PiP")
+    adv, a, b = advancing()
+    result("PASS" if n <= 1 and adv else "FAIL", "relaunch_no_loop", f"{n} relaunches in 10 s, audio {a:.1f}->{b:.1f}")
+    stop()
+
+
+CASES.update({"relaunch_no_loop": case_relaunch_no_loop, "hide_audio": case_hide_audio, "video_resume": case_video_resume, "screen_cycle": case_screen_cycle,
+              "screen_cycle_hidden": case_screen_cycle_hidden, "audio_file": case_audio_file, "battery": case_battery})
 
 if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1] not in CASES:
