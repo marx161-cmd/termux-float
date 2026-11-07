@@ -1,0 +1,66 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# DESC: MediaCodec hardware-decode test for Termux mpv (and ffmpeg with --ffmpeg).
+# ARGS: [--ffmpeg] [case ...]   cases: h264 hevc10 vp9 av1_hdr10 vvc seek kill (default: all)
+# Prints one "PASS|FAIL <case> <reason>" line per case; exit 0 only if all pass.
+# Fixtures: /sdcard/Movies/hwdec-fixtures (made by make-fixtures.sh on comrade).
+# Every player runs under `timeout -s KILL` so a hang can never leave a process behind.
+D=/sdcard/Movies/hwdec-fixtures
+L=$HOME/tests/termux/logs/mpv-hwdec-$(date +%Y%m%d-%H%M%S)
+mkdir -p "$L" "$HOME/tests/termux/logs"
+FF=0; [ "$1" = "--ffmpeg" ] && { FF=1; shift; }
+CASES=${*:-"h264 hevc10 vp9 av1_hdr10 vvc seek kill"}
+rc=0
+pass() { echo "PASS $1 $2"; }
+fail() { echo "FAIL $1 $2"; rc=1; }
+
+# run <case> <args...>  -> exit status (137 = killed by timeout = hang)
+run() { local c=$1; shift; timeout -s KILL 40 "$@" >"$L/$c.log" 2>&1; }
+mpvhw() { local c=$1 f=$2; shift 2
+  run "$c" mpv --no-config --vo=null --ao=null -v --hwdec=mediacodec-copy "$@" "$D/$f"; }
+hw_used() { grep -q "Using hardware decoding (mediacodec-copy)" "$L/$1.log"; }
+
+hwcase() { local c=$1 f=$2; shift 2
+  mpvhw "$c" "$f" --frames=200 "$@"; local s=$?
+  if [ $s = 137 ]; then fail "$c" hang
+  elif [ $s != 0 ]; then fail "$c" "exit $s"
+  elif ! hw_used "$c"; then fail "$c" "software decode"
+  else return 0; fi
+  return 1
+}
+
+for c in $CASES; do case $c in
+  h264)   hwcase h264 h264_1080p.mp4 && pass h264 ok ;;
+  hevc10) hwcase hevc10 hevc10_2160p.mkv && pass hevc10 ok ;;
+  vp9)    hwcase vp9 vp9_1080p.webm && pass vp9 ok ;;
+  av1_hdr10)
+    if hwcase av1_hdr10 av1_hdr10_2160p.mkv; then
+      grep -qi p010 "$L/av1_hdr10.log" && pass av1_hdr10 "ok p010" || fail av1_hdr10 "no p010 surface"
+    fi ;;
+  vvc)
+    mpvhw vvc vvc_1080p.mkv --frames=200; s=$?
+    if [ $s = 137 ]; then fail vvc hang
+    elif [ $s != 0 ]; then fail vvc "exit $s"
+    elif hw_used vvc; then fail vvc "claims hardware"
+    else pass vvc "software fallback"; fi ;;
+  seek)   hwcase seek h264_1080p.mp4 --start=50% --frames=60 && pass seek ok ;;
+  kill)
+    mpv --no-config --vo=null --ao=null --hwdec=mediacodec-copy "$D/av1_hdr10_2160p.mkv" >"$L/kill.log" 2>&1 &
+    p=$!; sleep 3; kill -TERM $p 2>/dev/null
+    for i in 1 2 3 4 5; do kill -0 $p 2>/dev/null || break; sleep 1; done
+    if kill -0 $p 2>/dev/null; then kill -KILL $p; fail kill "alive 5 s after SIGTERM"; else pass kill ok; fi
+    wait $p 2>/dev/null ;;
+  *) fail "$c" "unknown case" ;;
+esac; done
+
+if [ $FF = 1 ]; then
+  run ff_dec ffmpeg -hide_banner -c:v h264_mediacodec -i "$D/h264_1080p.mp4" -f null -; s=$?
+  [ $s = 0 ] && pass ff_dec ok || { [ $s = 137 ] && fail ff_dec hang || fail ff_dec "exit $s"; }
+  run ff_enc ffmpeg -hide_banner -i "$D/h264_1080p.mp4" -pix_fmt nv12 -c:v h264_mediacodec -f null -; s=$?
+  [ $s = 0 ] && pass ff_enc ok || { [ $s = 137 ] && fail ff_enc hang || fail ff_enc "exit $s"; }
+fi
+
+sleep 1
+# match by process name: termux-exec rewrites argv so the cmdline starts with the full path
+if o=$(pgrep -a -x 'mpv|ffmpeg'); then fail orphans "$(echo $o)"; pkill -KILL -x 'mpv|ffmpeg'; else pass orphans none; fi
+echo "logs: $L"
+exit $rc
