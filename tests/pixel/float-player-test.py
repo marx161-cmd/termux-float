@@ -299,6 +299,87 @@ def case_pip_screen_cycle(cycles="3", fixture="av1_hdr10_2160p.mkv"):
 CASES.update({"pip_screen_cycle": case_pip_screen_cycle, "play": case_play, "aspect": case_aspect, "pip": case_pip, "close_screen": case_close_screen,
               "kill_ui": case_kill_ui, "screen_off": case_screen_off, "stop": case_stop})
 
+
+# ---------------- Task 3: open from MiXplorer (ACTION_VIEW), always replace ----------------
+OPEN = PKG + "/.player.OpenActivity"
+
+
+def view(uri, mime="video/*"):
+    return sh(f"/system/bin/am start -a android.intent.action.VIEW -d {json.dumps(uri)} -t {mime} -n {OPEN} --grant-read-uri-permission")
+
+
+def media_uri(name):
+    out = sh(f"content query --uri content://media/external/video/media --projection _id:_data --where \"_data LIKE '%{name}'\"")
+    m = re.search(r"_id=(\d+)", out)
+    if not m:   # not indexed yet: ask MediaStore to scan the fixture dir, then retry
+        sh(f"/system/bin/am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://{FIX}{name}"); time.sleep(3)
+        out = sh(f"content query --uri content://media/external/video/media --projection _id:_data --where \"_data LIKE '%{name}'\"")
+        m = re.search(r"_id=(\d+)", out)
+    return f"content://media/external/video/media/{m.group(1)}" if m else None
+
+
+def playing_path(suffix, secs=15):
+    # retries through brief IPC gaps while the surface is being rebuilt for the new file
+    return wait_for(lambda: (str(prop("path") or "").endswith(suffix) or None) and (prop("time-pos") or 0) > 0.5, secs, step=0.3)
+
+
+def case_view_file():
+    sh("/system/bin/am force-stop " + PKG); time.sleep(1)
+    view("file://" + FIX + "h264_1080p.mp4", "video/mp4")
+    ok = playing_path("h264_1080p.mp4")
+    result("PASS" if ok else "FAIL", "view_file", f"path={prop('path')} time-pos={prop('time-pos')}")
+    stop()
+
+
+def case_content_uri():
+    sh("/system/bin/am force-stop " + PKG); time.sleep(1)
+    u = media_uri("vp9_1080p.webm")
+    if not u: result("FAIL", "content_uri", "fixture not in MediaStore"); return
+    view(u, "video/webm")
+    ok = wait_for(lambda: str(prop("path") or "").startswith("fdclose://") and (prop("time-pos") or 0) > 0.5, 15)
+    result("PASS" if ok else "FAIL", "content_uri", f"{u} -> path={prop('path')} time-pos={prop('time-pos')}")
+    stop()
+
+
+def case_replace():
+    sh("/system/bin/am force-stop " + PKG); time.sleep(1)
+    view("file://" + FIX + "h264_1080p.mp4", "video/mp4"); playing_path("h264_1080p.mp4"); time.sleep(2)
+    view("file://" + FIX + "vp9_1080p.webm", "video/webm")
+    ok = playing_path("vp9_1080p.webm")
+    t = prop("time-pos") or 99
+    procs = sh("su -c 'pidof com.termux.window'").split()
+    if not ok: result("FAIL", "replace", f"second file not playing (path={prop('path')})")
+    elif t > 3: result("FAIL", "replace", f"time-pos {t} - old position carried over?")
+    elif len(procs) != 1: result("FAIL", "replace", f"{len(procs)} player processes")
+    else: result("PASS", "replace", "second file replaced the first, one process")
+    stop()
+
+
+def case_rapid_replace():
+    sh("/system/bin/am force-stop " + PKG); time.sleep(1)
+    view("file://" + FIX + "hevc10_2160p.mkv", "video/x-matroska"); time.sleep(0.1)
+    view("file://" + FIX + "h264_1080p.mp4", "video/mp4")
+    ok = playing_path("h264_1080p.mp4"); time.sleep(2)
+    still = str(prop("path") or "").endswith("h264_1080p.mp4")
+    result("PASS" if ok and still else "FAIL", "rapid_replace", f"path={prop('path')}")
+    stop()
+
+
+def case_no_task():
+    sh("/system/bin/am force-stop " + PKG); time.sleep(1)
+    view("file://" + FIX + "h264_1080p.mp4", "video/mp4"); playing_path("h264_1080p.mp4")
+    # The visible player's own task is listed while on top (Android shows the top task even if excluded);
+    # what must not exist is a task from the invisible opener (affinity "" -> plain "A=1000:com.termux.window}").
+    opener = "OpenActivity" in sh("dumpsys activity activities | grep -E 'ActivityRecord'")
+    opener_task = any("A=1000:com.termux.window}" in l for l in sh("dumpsys activity recents").splitlines() if "* Recent #" in l)
+    result("PASS" if not opener and not opener_task else "FAIL", "no_task",
+           f"opener alive={opener}, opener task in recents={opener_task}")
+    stop()
+
+
+CASES.update({"view_file": case_view_file, "content_uri": case_content_uri, "replace": case_replace,
+              "rapid_replace": case_rapid_replace, "no_task": case_no_task})
+
 if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1] not in CASES:
         print("usage: float-player-test.py <" + "|".join(CASES) + "> [args]"); sys.exit(2)
