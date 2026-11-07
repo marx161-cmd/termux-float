@@ -168,3 +168,18 @@ shrink" from decision 3). Consequences:
 - Default from now on: `vo=gpu`, `hwdec=mediacodec` (zero-copy; mpv shaders, subtitles, OSD and filters work).
   HDR files (PQ/HLG): `vo=mediacodec_embed` for real HDR — trade-off: mpv can't draw subtitles/OSD onto that
   surface (app controls are unaffected). Proposed auto-switch per file; user to confirm.
+
+---
+
+## 2026-11-08 — Plan 2 (build steps 2–4) done
+
+Player works end to end; user confirmed live: transparency, PiP docking, one-swipe PiP, MiXplorer switching,
+screen recordings. Decisions taken on the way (details in git log / docs 80):
+- **Always PiP:** leaving a playing video (swipe home, Back, app switch) = PiP. Lawnchair's gesture path refuses
+  PiP, so the player relaunches itself into PiP (guarded against loops). Closing the PiP = audio only.
+- **Audio mode = video decoding follows the surface** (no separate mode controller); screen off → audio at once.
+  Battery: video in audio mode 5.8 % CPU vs plain audio 5.9 %, no GPU.
+- Audio-only files play **without** the player screen until window controls exist (step 6).
+- HDR: `mediacodec_embed` proven 10-bit/PQ; auto-switch per file still awaits the user's OK (subtitle trade-off).
+Next: plan 3 = MediaSession/island pill (step 5), window controls (step 6, user references first), comrade
+remote (step 7).
