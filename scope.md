@@ -106,3 +106,14 @@ termux-exec) that starts the binder thread pool lazily, only when a process firs
 calls a callback-receiving NDK API (MediaCodec/ImageReader/Camera). Not eager:
 shells fork constantly and binder is not fork-safe. Replaces the earlier idea of
 patching ffmpeg (no ffmpeg rebuild). Execution: inline, this session.
+
+---
+
+## 2026-11-07 — build step 1 DONE (plan 1)
+
+MediaCodec hang solved at the root by `termux-binder-pool` (cause: no binder pool in CLI processes + Termux
+libandroid-stub loads system libs in a 2nd linker namespace → two libbinder copies). mpv 0.41.0-7 with Android
+GPU contexts, `mediacodec_embed`, Vulkan, AImageReader zero-copy; both pinned 1001 from the homelab repo.
+`mpv-hwdec-test.sh --ffmpeg`: 13/13 PASS over SSH and in-app (H.264, HEVC10, VP9, AV1 HDR10, VVC fallback, seek,
+kill, lazy, fork, ffmpeg dec+enc). Known: copy mode is 8-bit for 10-bit content → the player must use zero-copy.
+Next: Float player plan (build order step 2).
