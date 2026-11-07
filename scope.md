@@ -128,3 +128,13 @@ Next: Float player plan (build order step 2).
   7.387.* on the phone. Test suite now 18 cases (adds hi10 profile fallback — hardware actually accepts it, PSNR 62.9 dB
   vs software; zero-copy/auto without surface; mid-stream seek; non-login; gap-free AV1 frame count; never touches the
   user's own mpv/ffmpeg).
+
+---
+
+## 2026-11-07 — Float plan 2 (build steps 2–4) written; IPC socket moved earlier
+
+Plan: `docs/plans/2026-11-07-float-player-core.md`. The mpv IPC socket
+(`$PREFIX/tmp/float-mpv.sock`, decision 5) is set up in step 2 instead of step 5, because the phone tests
+drive and read the player through it. MediaSession stays in step 5. Window button look (step 6) waits for
+the user's reference screenshots; icons = Material Symbols tinted teal #66FFE8 / red #FF0062 (proposed).
+Implementation: Java (matches the app), JNI bridge dlopens Termux's libmpv at runtime.
