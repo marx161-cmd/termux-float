@@ -138,3 +138,19 @@ Plan: `docs/plans/2026-11-07-float-player-core.md`. The mpv IPC socket
 drive and read the player through it. MediaSession stays in step 5. Window button look (step 6) waits for
 the user's reference screenshots; icons = Material Symbols tinted teal #66FFE8 / red #FF0062 (proposed).
 Implementation: Java (matches the app), JNI bridge dlopens Termux's libmpv at runtime.
+
+---
+
+## 2026-11-07 — CHANGE to decision 3: no custom floating window; transparent player screen + native PiP
+
+User: the player opens as ONE full-screen, **transparent** player on top of whatever is on screen (video +
+controls; for music just controls over the see-through background — same transparency idea as the Termux
+look/backdrop work). The small floating mode is **native Android PiP**, docked by the existing crDroid PiP
+STASH_TYPE_TOP status-bar patch — no own floating/drop-down window (replaces "overlay window can drop down,
+shrink" from decision 3). Consequences:
+- The player screen is a translucent `PlayerActivity` (only Activities can enter PiP). It is excluded from
+  recents and never owns playback: `PlayerService` keeps mpv; the Activity only lends its surface.
+- Closing the screen or the PiP → Audio mode (video decoder off), playback continues (assumed from "swipe-away
+  never stops"; user may still say otherwise).
+- Video surface sized to the video's aspect inside the screen; letterbox area transparent.
+- Plan 2 updated accordingly (Task 2 rewritten; Tasks 1, 3, 4 wording).
