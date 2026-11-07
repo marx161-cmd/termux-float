@@ -278,7 +278,25 @@ def case_stop():
     else: result("PASS", "stop", "service, screen and notification gone")
 
 
-CASES.update({"play": case_play, "aspect": case_aspect, "pip": case_pip, "close_screen": case_close_screen,
+def case_pip_screen_cycle(cycles="3", fixture="av1_hdr10_2160p.mkv"):
+    """PiP survives screen off/on: after the PiP is back (unlock), the picture moves within 1.5 s, every cycle."""
+    if not fresh(fixture): result("FAIL", "pip_screen_cycle", "not playing"); return
+    ipc("set_property", "loop-file", "inf")
+    sh("input keyevent KEYCODE_HOME"); time.sleep(3)
+    for i in range(int(cycles)):
+        sh("logcat -c")
+        sh("input keyevent KEYCODE_SLEEP"); time.sleep(2); sh("input keyevent KEYCODE_WAKEUP")
+        back = wait_for(lambda: "surfaceCreated" in logcat(), 40)
+        if not back: result("FAIL", "pip_screen_cycle", f"cycle {i+1}: PiP never came back (locked?)"); return
+        time.sleep(1.5)
+        f0 = prop("estimated-frame-number") or 0; time.sleep(2); f1 = prop("estimated-frame-number") or 0
+        moving = f1 != f0
+        print(f"  cycle {i+1}: frames {f0}->{f1}")
+        if not moving: result("FAIL", "pip_screen_cycle", f"cycle {i+1}: picture frozen"); return
+    result("PASS", "pip_screen_cycle", f"{cycles} cycles, picture moving after each (PiP left up)")
+
+
+CASES.update({"pip_screen_cycle": case_pip_screen_cycle, "play": case_play, "aspect": case_aspect, "pip": case_pip, "close_screen": case_close_screen,
               "kill_ui": case_kill_ui, "screen_off": case_screen_off, "stop": case_stop})
 
 if __name__ == "__main__":

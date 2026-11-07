@@ -12,6 +12,7 @@ import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.WindowManager;
+import android.util.Log;
 import android.widget.FrameLayout;
 
 /**
@@ -43,14 +44,21 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
         shown = this;
     }
 
+    private static void L(String m) { Log.i(PlayerService.TAG, "activity: " + m); }
+
+    @Override protected void onResume() { super.onResume(); L("resume"); }
+    @Override protected void onPause() { super.onPause(); L("pause pip=" + isInPipCompat()); }
+
     @Override protected void onStart() {
         super.onStart();
+        L("start pip=" + isInPipCompat());
         PlayerService s = PlayerService.get();
         if (s != null) { s.setUi(this); s.onScreenShown(); }
     }
 
     @Override protected void onStop() {
         super.onStop();
+        L("stop pip=" + isInPipCompat() + " finishing=" + isFinishing());
         PlayerService s = PlayerService.get();
         if (s != null && (isFinishing() || !isInPipCompat())) { s.setUi(null); s.onScreenGone(); }
     }
@@ -99,13 +107,17 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
 
     @Override public void onPictureInPictureModeChanged(boolean inPip, Configuration c) {
         super.onPictureInPictureModeChanged(inPip, c);
+        L("pip changed -> " + inPip);
         layoutSurface();
     }
 
     private boolean isInPipCompat() { return Build.VERSION.SDK_INT >= 24 && isInPictureInPictureMode(); }
 
     // ---- surface ----
+    @Override public void onWindowFocusChanged(boolean f) { super.onWindowFocusChanged(f); L("focus " + f); }
+
     @Override public void surfaceCreated(SurfaceHolder h) {
+        L("surfaceCreated " + h.getSurfaceFrame());
         PlayerService s = PlayerService.get();
         if (s != null) s.onSurfaceReady(h.getSurface());
     }
@@ -113,6 +125,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
     @Override public void surfaceChanged(SurfaceHolder h, int f, int w, int hh) {}
 
     @Override public void surfaceDestroyed(SurfaceHolder h) {
+        L("surfaceDestroyed vis=" + surfaceView.getVisibility() + " winVis=" + getWindow().getDecorView().getVisibility());
         PlayerService s = PlayerService.get();
         if (s != null) s.onSurfaceGone();
     }

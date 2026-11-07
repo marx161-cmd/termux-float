@@ -120,6 +120,9 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         if (!mpvReady) return;
         MpvBridge.attachSurface(s);
         MpvBridge.setPropertyString("vid", "auto");   // decoder starts now, with the GPU context present
+        // Re-enabling video otherwise waits for the next keyframe (seconds of blank picture). An exact seek to the
+        // current position restarts decoding at the previous keyframe and catches up at once.
+        if (fileLoaded) MpvBridge.command(new String[]{"seek", "0", "relative+exact"});
         Log.i(TAG, "video on");
     }
     void onSurfaceGone() {
