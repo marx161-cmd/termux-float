@@ -18,6 +18,7 @@ enc $(src 3840x2160 60) -vf setparams=color_primaries=bt2020:color_trc=smpte2084
   -c:v libsvtav1 -preset 10 -pix_fmt yuv420p10le \
   -svtav1-params "enable-hdr=1:mastering-display=G(0.17,0.797)B(0.131,0.046)R(0.708,0.292)WP(0.3127,0.329)L(1000,0.0001):content-light=1000,400" \
   -color_primaries bt2020 -color_trc smpte2084 -colorspace bt2020nc -c:a libopus "$OUT/av1_hdr10_2160p.mkv"
+ffmpeg -hide_banner -loglevel error -y -f lavfi -i "testsrc2=size=1280x2856:rate=30:duration=10" -c:v libx264 -pix_fmt yuv420p -an "$OUT/videoonly_portrait.mp4"   # screen-recording shape, no audio
 enc $(src 1920x1080 30) -c:v libx264 -pix_fmt yuv420p10le -c:a aac "$OUT/h264hi10_1080p.mp4"
 enc $(src 1920x1080 30) -c:v libvpx-vp9 -deadline realtime -cpu-used 8 -pix_fmt yuv420p -c:a libopus "$OUT/vp9_1080p.webm"
 

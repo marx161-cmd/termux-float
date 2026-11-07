@@ -15,11 +15,13 @@ public final class MpvBridge {
     public static final int FORMAT_STRING = 1, FORMAT_FLAG = 3, FORMAT_DOUBLE = 5;
     // mpv_event_id values the app cares about
     public static final int EVENT_SHUTDOWN = 1, EVENT_START_FILE = 6, EVENT_END_FILE = 7,
-            EVENT_FILE_LOADED = 8, EVENT_VIDEO_RECONFIG = 17, EVENT_PROPERTY_CHANGE = 22;
+            EVENT_FILE_LOADED = 8, EVENT_VIDEO_RECONFIG = 17, EVENT_PROPERTY_CHANGE = 22, EVENT_HOOK = 25;
 
     public interface EventListener {
         void onEvent(int id);
         void onProperty(String name, String value);
+        /** mpv is blocked until hookContinue(id). */
+        void onHook(String name, long id);
     }
 
     private static volatile EventListener listener;
@@ -45,6 +47,8 @@ public final class MpvBridge {
     public static native int command(String[] args);
     public static native int observe(String name, int format);
     public static native String errorString(int code);
+    public static native int hookAdd(String name);
+    public static native int hookContinue(long id);
     private static native int setSurface(Surface surface);
 
     public static void setEventListener(EventListener l) { listener = l; }
@@ -78,7 +82,8 @@ public final class MpvBridge {
     private static void onEventNative(int id, String name, String value) {
         EventListener l = listener;
         if (l == null) return;
-        if (id == EVENT_PROPERTY_CHANGE && name != null) l.onProperty(name, value);
+        if (id == EVENT_HOOK && name != null) l.onHook(name, Long.parseLong(value));
+        else if (id == EVENT_PROPERTY_CHANGE && name != null) l.onProperty(name, value);
         else l.onEvent(id);
     }
 }

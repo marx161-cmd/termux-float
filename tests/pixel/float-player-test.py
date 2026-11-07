@@ -377,7 +377,18 @@ def case_no_task():
     stop()
 
 
-CASES.update({"view_file": case_view_file, "content_uri": case_content_uri, "replace": case_replace,
+def case_video_only():
+    """Screen recording without audio: must play (video waits for the surface instead of the file ending)."""
+    sh("/system/bin/am force-stop " + PKG); time.sleep(1)
+    view("file://" + FIX + "videoonly_portrait.mp4", "video/mp4")
+    ok = wait_for(lambda: (prop("time-pos") or 0) > 1.5, 15)
+    fr = prop("estimated-frame-number")
+    hw = prop("hwdec-current")
+    result("PASS" if ok and fr else "FAIL", "video_only", f"time-pos={prop('time-pos')} frames={fr} hwdec={hw}")
+    stop()
+
+
+CASES.update({"video_only": case_video_only, "view_file": case_view_file, "content_uri": case_content_uri, "replace": case_replace,
               "rapid_replace": case_rapid_replace, "no_task": case_no_task})
 
 if __name__ == "__main__":

@@ -31,7 +31,7 @@ static char g_err[512];
 #define SYMS(X) X(mpv_create) X(mpv_initialize) X(mpv_terminate_destroy) X(mpv_set_option_string) \
     X(mpv_set_option) X(mpv_command) X(mpv_set_property_string) X(mpv_set_property) \
     X(mpv_get_property_string) X(mpv_free) X(mpv_observe_property) X(mpv_wait_event) \
-    X(mpv_error_string) X(mpv_wakeup)
+    X(mpv_error_string) X(mpv_wakeup) X(mpv_hook_add) X(mpv_hook_continue)
 #define DECL(n) static __typeof__(n) *p_##n;
 SYMS(DECL)
 
@@ -89,7 +89,12 @@ static void *event_loop(void *arg) {
         if (ev->event_id == MPV_EVENT_NONE) continue;   /* mpv_wakeup() from destroy() lands here */
         const char *name = NULL, *val = NULL;
         char buf[64];
-        if (ev->event_id == MPV_EVENT_PROPERTY_CHANGE) {
+        if (ev->event_id == MPV_EVENT_HOOK) {           /* name = hook name, value = hook id */
+            mpv_event_hook *h = ev->data;
+            name = h->name;
+            snprintf(buf, sizeof buf, "%llu", (unsigned long long)h->id);
+            val = buf;
+        } else if (ev->event_id == MPV_EVENT_PROPERTY_CHANGE) {
             mpv_event_property *p = ev->data;
             name = p->name;
             if (p->format == MPV_FORMAT_STRING && p->data) val = *(char **)p->data;
@@ -210,4 +215,19 @@ JNIEXPORT jint JNICALL Java_com_termux_window_mpv_MpvBridge_setSurface(JNIEnv *e
 JNIEXPORT jstring JNICALL Java_com_termux_window_mpv_MpvBridge_errorString(JNIEnv *env, jclass c, jint code) {
     (void)c;
     return jstr(env, p_mpv_error_string ? p_mpv_error_string(code) : "libmpv not loaded");
+}
+
+JNIEXPORT jint JNICALL Java_com_termux_window_mpv_MpvBridge_hookAdd(JNIEnv *env, jclass c, jstring n) {
+    (void)c;
+    if (!g_ctx) return MPV_ERROR_UNINITIALIZED;
+    const char *cn = (*env)->GetStringUTFChars(env, n, NULL);
+    int r = p_mpv_hook_add(g_ctx, 0, cn, 0);
+    (*env)->ReleaseStringUTFChars(env, n, cn);
+    return r;
+}
+
+JNIEXPORT jint JNICALL Java_com_termux_window_mpv_MpvBridge_hookContinue(JNIEnv *env, jclass c, jlong id) {
+    (void)env; (void)c;
+    if (!g_ctx) return MPV_ERROR_UNINITIALIZED;
+    return p_mpv_hook_continue(g_ctx, (uint64_t)id);
 }

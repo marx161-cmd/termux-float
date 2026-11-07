@@ -41,6 +41,8 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
     private volatile double aspect;          // 0 = no video
     private volatile double demuxW, demuxH, paramsAspect;
     private volatile boolean fileLoaded;
+    private long pendingHook = -1;           // on_preloaded hook held until a surface exists (video-only files)
+    private boolean surfaceAttached;
     private String title = "Float player";
     private Listener ui;
 
@@ -94,6 +96,7 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         int r = MpvBridge.initialize();
         if (r < 0) { Log.e(TAG, "mpv_initialize: " + MpvBridge.errorString(r)); return false; }
         MpvBridge.setEventListener(this);
+        MpvBridge.hookAdd("on_preloaded");   // tracks known, streams not yet selected
         MpvBridge.observe("video-params/aspect", MpvBridge.FORMAT_DOUBLE);
         // Video decoding only runs while a surface is attached (vid=auto); otherwise vid=no. So the decoder always
         // starts with the GPU context present (hwdec works) and audio-only never decodes video.
@@ -119,7 +122,9 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
     void onSurfaceReady(Surface s) {
         if (!mpvReady) return;
         MpvBridge.attachSurface(s);
+        surfaceAttached = true;
         MpvBridge.setPropertyString("vid", "auto");   // decoder starts now, with the GPU context present
+        releaseHook("surface ready");
         // Re-enabling video otherwise waits for the next keyframe (seconds of blank picture). An exact seek to the
         // current position restarts decoding at the previous keyframe and catches up at once.
         if (fileLoaded) MpvBridge.command(new String[]{"seek", "0", "relative+exact"});
@@ -127,6 +132,7 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
     }
     void onSurfaceGone() {
         if (!mpvReady) return;
+        surfaceAttached = false;
         MpvBridge.setPropertyString("vid", "no");     // release the decoder while the surface is still valid
         MpvBridge.detachSurface();
         Log.i(TAG, "video off");
@@ -152,6 +158,36 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
     }
 
     @Override public void onDestroy() { if (instance == this) instance = null; super.onDestroy(); }
+
+    /**
+     * on_preloaded (event thread): with vid=no a file WITHOUT audio would end at once ("No video or audio streams
+     * selected"). If it has video but no audio and no surface yet, hold loading until the surface exists (or 3 s).
+     */
+    @Override public void onHook(String name, long id) {
+        if (!"on_preloaded".equals(name)) { MpvBridge.hookContinue(id); return; }
+        readVideoTrack();
+        boolean hasAudio = false;
+        int n = (int) num(MpvBridge.getPropertyString("track-list/count"));
+        for (int t = 0; t < n; t++) if ("audio".equals(MpvBridge.getPropertyString("track-list/" + t + "/type"))) hasAudio = true;
+        synchronized (this) {
+            if (aspect > 0 && !hasAudio && !surfaceAttached) {
+                pendingHook = id;
+                Log.i(TAG, "video-only file: waiting for the surface");
+                main.postDelayed(() -> releaseHook("timeout"), 3000);
+                return;
+            }
+        }
+        if (aspect > 0 && !hasAudio) MpvBridge.setPropertyString("vid", "auto");
+        MpvBridge.hookContinue(id);
+    }
+
+    private synchronized void releaseHook(String why) {
+        if (pendingHook < 0) return;
+        long id = pendingHook; pendingHook = -1;
+        MpvBridge.setPropertyString("vid", "auto");
+        MpvBridge.hookContinue(id);
+        Log.i(TAG, "load continued (" + why + ")");
+    }
 
     // ---- mpv events (native event thread) ----
     @Override public void onEvent(int id) {
