@@ -1,6 +1,6 @@
 #!/data/data/com.termux/files/usr/bin/bash
 # DESC: MediaCodec hardware-decode test for Termux mpv (and ffmpeg with --ffmpeg).
-# ARGS: [--ffmpeg] [case ...]   cases: h264 hevc10 vp9 av1_hdr10 vvc seek kill lazy fork (default: all)
+# ARGS: [--ffmpeg] [case ...]   cases: caps h264 hevc10 vp9 av1_hdr10 vvc seek kill lazy fork (default: all)
 # Prints one "PASS|FAIL <case> <reason>" line per case; exit 0 only if all pass.
 # Fixtures: /sdcard/Movies/hwdec-fixtures (made by make-fixtures.sh on comrade).
 # Every player runs under `timeout -s KILL` so a hang can never leave a process behind.
@@ -8,7 +8,7 @@ D=/sdcard/Movies/hwdec-fixtures
 L=$HOME/tests/termux/logs/mpv-hwdec-$(date +%Y%m%d-%H%M%S)
 mkdir -p "$L" "$HOME/tests/termux/logs"
 FF=0; [ "$1" = "--ffmpeg" ] && { FF=1; shift; }
-CASES=${*:-"h264 hevc10 vp9 av1_hdr10 vvc seek kill lazy fork"}
+CASES=${*:-"caps h264 hevc10 vp9 av1_hdr10 vvc seek kill lazy fork"}
 rc=0
 pass() { echo "PASS $1 $2"; }
 fail() { echo "FAIL $1 $2"; rc=1; }
@@ -29,6 +29,14 @@ hwcase() { local c=$1 f=$2; shift 2
 }
 
 for c in $CASES; do case $c in
+  caps) # what the Float player needs from libmpv (mpv rev 7)
+    miss=""
+    mpv --gpu-context=help 2>&1 | grep -qw android || miss="$miss gpu-context:android"
+    vos=$(mpv --vo=help 2>&1)
+    echo "$vos" | grep -qw mediacodec_embed || miss="$miss vo:mediacodec_embed"
+    echo "$vos" | grep -qw gpu-next || miss="$miss vo:gpu-next"
+    nm -D --defined-only "$PREFIX/lib/libmpv.so" | grep -qw mpv_render_context_create || miss="$miss mpv_render_context_create"
+    [ -z "$miss" ] && pass caps ok || fail caps "missing:$miss" ;;
   h264)   hwcase h264 h264_1080p.mp4 && pass h264 ok ;;
   hevc10) hwcase hevc10 hevc10_2160p.mkv && pass hevc10 ok ;;
   vp9)    hwcase vp9 vp9_1080p.webm && pass vp9 ok ;;
