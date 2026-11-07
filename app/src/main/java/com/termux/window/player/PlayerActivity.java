@@ -22,6 +22,7 @@ import android.widget.FrameLayout;
  * STASH_TYPE_TOP patch).
  */
 public class PlayerActivity extends Activity implements SurfaceHolder.Callback, PlayerService.Listener {
+    static final String EXTRA_ENTER_PIP = "enter_pip";
     private static PlayerActivity shown;
     private SurfaceView surfaceView;
     private FrameLayout root;
@@ -46,7 +47,19 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
 
     private static void L(String m) { Log.i(PlayerService.TAG, "activity: " + m); }
 
-    @Override protected void onResume() { super.onResume(); L("resume"); }
+    @Override protected void onResume() {
+        super.onResume();
+        L("resume");
+        // Relaunched to be a PiP, but the launcher's home animation made it land full screen (real swipe,
+        // 2026-11-07): enter PiP now that nothing is animating.
+        if (getIntent().getBooleanExtra(EXTRA_ENTER_PIP, false)) {
+            getIntent().removeExtra(EXTRA_ENTER_PIP);
+            if (!isInPipCompat() && aspect > 0 && Build.VERSION.SDK_INT >= 26)
+                L("resume -> enterPiP " + enterPictureInPictureMode(pipParams()));
+        }
+    }
+
+    @Override protected void onNewIntent(android.content.Intent i) { super.onNewIntent(i); setIntent(i); }
     private boolean pipRetry;
 
     @Override protected void onPause() {

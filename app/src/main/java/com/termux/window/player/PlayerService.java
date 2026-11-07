@@ -120,7 +120,8 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
     void relaunchIntoPip(android.app.PictureInPictureParams params) {
         main.postDelayed(() -> {
             if (!mpvReady) return;
-            Intent i = new Intent(this, PlayerActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            Intent i = new Intent(this, PlayerActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    .putExtra(PlayerActivity.EXTRA_ENTER_PIP, true);   // fallback if the launch lands full screen
             android.app.ActivityOptions o = android.app.ActivityOptions.makeLaunchIntoPip(params);
             startActivity(i, o.toBundle());
         }, 150);
