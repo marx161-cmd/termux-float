@@ -213,3 +213,13 @@ until the user sends reference screenshots. HDR auto-switch still an open user d
 - **Controls:** plain Material for now (user: "just wire in google's material stack, optics bit by bit"); music opened
   by the user now gets the see-through controls screen.
 - HDR auto-switch: still the user's open decision.
+
+## 2026-11-08 — HDR auto-switch approved; own file browser (user)
+- **HDR:** user OK without mpv subtitles/OSD on HDR files ("maybe 1 video with usable subtitles"): PQ/HLG video ->
+  `vo=mediacodec_embed` per file, every new file starts on `vo=gpu` again. No subtitle overlay.
+- **Browser:** own touch browser, not the mpv-file-browser Lua script (keyboard-only, drawn with mpv's OSD = tiny on a
+  phone and gone in HDR mode). Scope from the user: only the Pixel's Music and Movies folders (no media library, no
+  scanning), tabs Videos / Music / Favorites, star = favorite (files and folders). Tap video = play; tap song = play
+  it and queue the rest of that folder. Same see-through Material look as the controls. Opened from a folder button in
+  the controls and a launcher icon (changes the 2026-11-08 "no launcher icon" ruling: now there is something to open).
+- **Later:** comrade's media folder over Samba (needs smb:// support in our ffmpeg/mpv — check first).
