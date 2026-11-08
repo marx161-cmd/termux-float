@@ -27,4 +27,7 @@ ssh -p 8022 "$PHONE" "mkdir -p $DEST"
 scp -q -P 8022 "$OUT"/*.mp4 "$OUT"/*.mkv "$OUT"/*.webm "$OUT"/*.opus "$PHONE:$DEST/"
 ssh -p 8022 "$PHONE" "cd $DEST && ffmpeg -hide_banner -loglevel error -y -i h264_1080p.mp4 -c:v libvvenc -preset faster -c:a copy vvc_1080p.mkv"
 
+# browser tests: a 2-song "album" folder (sorts first in the fixture listing)
+ssh -p 8022 "$PHONE" "cd $DEST && mkdir -p album && cp tone.opus 'album/01 tone.opus' && cp tone.opus 'album/02 tone.opus'"
+
 ssh -p 8022 "$PHONE" "cd $DEST && for f in *; do printf '%s ' \$f; ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,pix_fmt,width,height,color_transfer -of csv=p=0 \$f; done"

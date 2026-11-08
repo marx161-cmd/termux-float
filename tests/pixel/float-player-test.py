@@ -978,6 +978,28 @@ def ui_views():
     return found
 
 
+def ui_all(view_id):
+    """All visible views with this id, top to bottom (rows of the browser list): [(cx, cy), ...]."""
+    out = sh("dumpsys activity top", timeout=20)
+    j = out.rfind("ACTIVITY com.termux.window/")
+    out = out[out.find("View Hierarchy", j):] if j >= 0 else ""
+    stack, found = [], []
+    for line in out.splitlines()[1:]:
+        m = VIEW.match(line)
+        if not m:
+            if stack and not line.startswith("      "): break
+            continue
+        ind = len(m.group(1)); vis = m.group(2) != "G"
+        l, t, r, b = (int(m.group(k)) for k in (3, 4, 5, 6))
+        while stack and stack[-1][0] >= ind: stack.pop()
+        pl, pt, pv = (stack[-1][1], stack[-1][2], stack[-1][3]) if stack else (0, 0, True)
+        al, at, v = pl + l, pt + t, pv and vis
+        stack.append((ind, al, at, v))
+        if m.group(7) == "app:id/" + view_id and v:
+            found.append((al + (r - l) // 2, at + (b - t) // 2))
+    return sorted(found, key=lambda c: c[1])
+
+
 def ui_find(desc):
     """'Pause'/'Play' also need mpv's state (same button)."""
     c = ui_views().get(CTL[desc])
@@ -1126,6 +1148,117 @@ def case_remote_revive():
 
 CASES.update({"keys_takeover": case_keys_takeover, "local_eof": case_local_eof, "remote_retained": case_remote_retained,
               "remote_revive": case_remote_revive})
+
+
+# ---------------- HDR auto-switch (user 2026-11-08: subtitles don't matter) ----------------
+
+def hdr_layer():
+    out = sh("dumpsys SurfaceFlinger", root=True, timeout=20)
+    return "BT2020" in out and ("PQ" in out or "HLG" in out) and PKG in out
+
+
+def case_hdr_auto():
+    """HDR file -> vo switches to mediacodec_embed (10-bit PQ to the display), still playing; next SDR file -> gpu."""
+    if not looping("av1_hdr10_2160p.mkv"): result("FAIL", "hdr_auto", "HDR file not playing"); return   # 10 s clip
+    vo1 = wait_for(lambda: prop("current-vo") == "mediacodec_embed" and "mediacodec_embed", 10) or prop("current-vo")
+    adv1, a, b = advancing()
+    hdr = hdr_layer()
+    service("PLAY", uri="file://" + FIX + "h264_1080p.mp4")
+    wait_for(lambda: (prop("time-pos") or 0) > 1.5 and "h264" in (prop("path") or ""), 15)
+    vo2 = wait_for(lambda: prop("current-vo") == "gpu" and "gpu", 10) or prop("current-vo")
+    adv2, c, d = advancing()
+    ok = vo1 == "mediacodec_embed" and adv1 and vo2 == "gpu" and adv2
+    result("PASS" if ok else "FAIL", "hdr_auto",
+           f"HDR: vo={vo1} playing={adv1} ({a:.1f}->{b:.1f}) PQ layer={hdr}; then SDR: vo={vo2} playing={adv2}")
+    stop()
+
+
+CASES.update({"hdr_auto": case_hdr_auto})
+
+
+# ---------------- browser ----------------
+ALBUM = FIX + "album/"
+
+
+def browse(d=FIX):
+    sh("/system/bin/am force-stop " + PKG); time.sleep(1)
+    sh(f"/system/bin/am start -n {PKG}/.player.BrowseActivity --es dir {d.rstrip('/')}")
+    ok = wait_for(lambda: len(ui_all("browse_row")) >= 3, 8)
+    time.sleep(1.2)                       # taps during the open animation are dropped
+    return ok
+
+
+def fixture_names():
+    """What the browser lists in FIX: folders first, then media files, case-insensitive."""
+    names = sh(f"ls -1 {FIX}").split()
+    dirs = sorted([n for n in names if not "." in n], key=str.lower)
+    files = sorted([n for n in names if n.rsplit(".", 1)[-1].lower() in ("mp4", "mkv", "webm", "opus", "mp3", "flac")], key=str.lower)
+    return dirs + files
+
+
+def case_browse_play():
+    """Tap a video row -> it plays, the rest of the folder is queued."""
+    names = fixture_names()
+    if not browse(): result("FAIL", "browse_play", "browser rows not shown"); return
+    i = names.index("h264_1080p.mp4")
+    rows = ui_all("browse_row")
+    sh(f"input tap {rows[i][0] - 200} {rows[i][1]}")
+    ok = wait_for(lambda: "h264_1080p" in (prop("path") or ""), 15)
+    count = prop("playlist-count")
+    want = len(names) - i                 # it + the files after it (folders excluded)
+    result("PASS" if ok and count == want else "FAIL", "browse_play", f"plays={bool(ok)} playlist={count} (want {want})")
+    stop()
+
+
+def case_browse_folder():
+    """Play-folder button on the album row -> its 2 songs."""
+    if not browse(): result("FAIL", "browse_folder", "browser rows not shown"); return
+    btn = ui_all("browse_play_folder")
+    if not btn: result("FAIL", "browse_folder", "no play-folder button"); return
+    sh(f"input tap {btn[0][0]} {btn[0][1]}")
+    ok = wait_for(lambda: "album/" in (prop("path") or ""), 15)
+    count = prop("playlist-count")
+    result("PASS" if ok and count == 2 else "FAIL", "browse_folder", f"plays album={bool(ok)} playlist={count} (want 2)")
+    stop()
+
+
+def case_browse_fav():
+    """Star a file -> it is listed on the Favorites tab; star again -> gone."""
+    names = fixture_names()
+    if not browse(): result("FAIL", "browse_fav", "browser rows not shown"); return
+    i = names.index("tone.opus")
+    stars = ui_all("browse_star")
+    sh(f"input tap {stars[i][0]} {stars[i][1]}"); time.sleep(0.8)
+    tab = ui_all("browse_tab_favs"); sh(f"input tap {tab[0][0]} {tab[0][1]}"); time.sleep(1)
+    rows = ui_all("browse_row")
+    fav_rows = len(rows)
+    s2 = ui_all("browse_star")
+    if s2: sh(f"input tap {s2[-1][0]} {s2[-1][1]}"); time.sleep(0.8)      # un-star (cleanup)
+    after = len(ui_all("browse_row"))
+    ok = fav_rows >= 1 and after == fav_rows - 1
+    result("PASS" if ok else "FAIL", "browse_fav", f"favorites rows after star={fav_rows}, after un-star={after}")
+    sh("input keyevent KEYCODE_BACK")
+
+
+def case_browse_queue():
+    """Long-press a file while something plays -> appended to the playlist."""
+    names = fixture_names()
+    sh("/system/bin/am force-stop " + PKG); time.sleep(1)
+    view("file://" + FIX + "tone.opus", "audio/ogg"); wait_for(lambda: (prop("time-pos") or 0) > 1, 15)
+    sh(f"/system/bin/am start -n {PKG}/.player.BrowseActivity --es dir {FIX.rstrip('/')}")
+    wait_for(lambda: len(ui_all("browse_row")) >= 3, 8)
+    before = prop("playlist-count") or 0
+    i = names.index("vp9_1080p.webm")
+    rows = ui_all("browse_row")
+    sh(f"input swipe {rows[i][0] - 200} {rows[i][1]} {rows[i][0] - 200} {rows[i][1]} 900"); time.sleep(1.5)
+    after = prop("playlist-count") or 0
+    still = "tone" in (prop("path") or "")
+    result("PASS" if after == before + 1 and still else "FAIL", "browse_queue", f"playlist {before}->{after}, current unchanged={still}")
+    sh("input keyevent KEYCODE_BACK"); stop()
+
+
+CASES.update({"browse_play": case_browse_play, "browse_folder": case_browse_folder, "browse_fav": case_browse_fav,
+              "browse_queue": case_browse_queue})
 
 if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1] not in CASES:

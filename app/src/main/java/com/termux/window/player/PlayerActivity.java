@@ -45,6 +45,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
         root.addOnLayoutChangeListener((v, l, t, r, bt, ol, ot, or, ob) -> layoutSurface());
         controls = new PlayerControls(this, new PlayerControls.Host() {
             @Override public void onClose() { L("close button"); finish(); }      // audio continues
+            @Override public void onBrowse() { startActivity(new android.content.Intent(PlayerActivity.this, BrowseActivity.class)); }
             @Override public void onPip() { if (aspect > 0 && Build.VERSION.SDK_INT >= 26) L("pip button -> " + enterPictureInPictureMode(pipParams())); }
         });
         root.addView(controls.root, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));

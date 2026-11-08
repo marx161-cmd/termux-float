@@ -65,6 +65,10 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
     private volatile String artist;
     private volatile double duration;
     private volatile boolean eof, idle;          // file finished (keep-open) / nothing loaded
+    // HDR auto-switch (user 2026-11-08: OK without mpv subtitles/OSD): PQ/HLG video -> mediacodec_embed = 10-bit
+    // straight to the display; every new file starts on baseVo again
+    private volatile String baseVo = DEFAULT_VO;
+    private volatile boolean hdrAuto = true;
     private LocalSession session;            // main thread; exists while mpv does
     private Listener ui;
 
@@ -99,7 +103,11 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
             if (ensureMpv(intent)) {
                 String uri = intent.getStringExtra("uri");
                 if (uri == null && intent.getData() != null) uri = intent.getData().toString();
-                if (uri != null) play(uri);
+                if (uri != null) {
+                    play(uri);
+                    java.util.ArrayList<String> q = intent.getStringArrayListExtra("queue");   // browser: rest of folder
+                    if (q != null) for (String p : q) enqueue(p);
+                }
                 else showScreen();
                 // with a file: the screen is shown from the on_preloaded hook, and only if it has video
                 // (audio-only = no screen until there are controls to show; an empty see-through screen blocks touches)
@@ -121,7 +129,9 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         String lib = orDefault(i.getStringExtra("libpath"), MpvBridge.DEFAULT_LIB);
         if (!MpvBridge.load(lib)) { Log.e(TAG, "libmpv not loadable: " + MpvBridge.lastError()); errorNotice(MpvBridge.lastError()); return false; }
         if (!MpvBridge.create()) { Log.e(TAG, "mpv_create failed"); errorNotice("mpv_create failed"); return false; }
-        MpvBridge.setVo(orDefault(i.getStringExtra("vo"), DEFAULT_VO));
+        baseVo = orDefault(i.getStringExtra("vo"), DEFAULT_VO);
+        hdrAuto = !"off".equals(i.getStringExtra("hdr"));
+        MpvBridge.setVo(baseVo);
         opt("vo", "null");                 // the real vo is set when a surface attaches
         opt("hwdec", orDefault(i.getStringExtra("hwdec"), DEFAULT_HWDEC));
         opt("gpu-context", "android");
@@ -151,6 +161,7 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         MpvBridge.observe("duration", MpvBridge.FORMAT_DOUBLE);
         MpvBridge.observe("metadata/by-key/artist", MpvBridge.FORMAT_STRING);
         MpvBridge.observe("eof-reached", MpvBridge.FORMAT_FLAG);
+        MpvBridge.observe("video-params/gamma", MpvBridge.FORMAT_STRING);
         MpvBridge.observe("idle-active", MpvBridge.FORMAT_FLAG);
         com.termux.window.MediaKeys.setLocalListener(new com.termux.window.MediaKeys.Listener() {
             @Override public void onOwnerChanged(com.termux.window.MediaKeys.Owner o) {
@@ -228,6 +239,10 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         Log.i(TAG, "video off");
     }
     void onScreenShown() { Log.i(TAG, "screen shown"); }
+
+    /** Append to mpv's playlist (browser: rest of folder, long-press). */
+    void enqueue(String path) { if (live()) MpvBridge.command(new String[]{"loadfile", path, "append"}); }
+    boolean isLoaded() { return live() && !(eof || idle); }
 
     // ---- player-screen controls (main thread) ----
     boolean isPaused() { return paused; }
@@ -349,7 +364,10 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
     // ---- mpv events (native event thread) ----
     @Override public void onEvent(int id) {
         if (id == MpvBridge.EVENT_FILE_LOADED) { fileLoaded = true; Log.i(TAG, "file-loaded"); readVideoTrack(); }
-        else if (id == MpvBridge.EVENT_START_FILE) { fileLoaded = false; demuxW = demuxH = paramsAspect = 0; publishAspect(); }
+        else if (id == MpvBridge.EVENT_START_FILE) {
+            fileLoaded = false; demuxW = demuxH = paramsAspect = 0; publishAspect();
+            if (!baseVo.equals(MpvBridge.vo())) main.post(() -> { if (live()) MpvBridge.switchVo(baseVo); });
+        }
         else if (id == MpvBridge.EVENT_END_FILE) Log.i(TAG, "end-file");
         else if (id == MpvBridge.EVENT_PLAYBACK_RESTART) main.post(() -> { if (live() && session != null) session.position(posMs()); });
         else if (id == MpvBridge.EVENT_SHUTDOWN && mpvReady) {   // mpv quit by itself (e.g. "quit" over IPC)
@@ -366,6 +384,8 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         else if ("metadata/by-key/artist".equals(name)) { artist = value; main.post(this::refresh); }
         else if ("eof-reached".equals(name)) { eof = "yes".equals(value); main.post(this::refresh); }
         else if ("idle-active".equals(name)) { idle = "yes".equals(value); main.post(this::refresh); }
+        else if ("video-params/gamma".equals(name) && hdrAuto && ("pq".equals(value) || "hlg".equals(value)))
+            main.post(() -> { if (live()) { Log.i(TAG, "HDR (" + value + ") -> mediacodec_embed"); MpvBridge.switchVo("mediacodec_embed"); } });
     }
 
     /** First real video track's container size (vid=no means no current video track). Event thread. */

@@ -223,3 +223,14 @@ until the user sends reference screenshots. HDR auto-switch still an open user d
   it and queue the rest of that folder. Same see-through Material look as the controls. Opened from a folder button in
   the controls and a launcher icon (changes the 2026-11-08 "no launcher icon" ruling: now there is something to open).
 - **Later:** comrade's media folder over Samba (needs smb:// support in our ffmpeg/mpv — check first).
+
+## 2026-11-08 — HDR auto-switch + browser built; editor idea for plan 4
+- Built + tested: HDR auto-switch (PQ layer confirmed, back to `gpu` on the next SDR file); browser (Videos/Music/
+  Favorites, tap = play + queue rest of folder for videos AND music (user), ▶ on folders = play folder incl.
+  subfolders (user: "playing folders is important"), long-press = queue, star = favorite; launcher icon "Player",
+  folder button in the controls).
+- **Plan 4 idea (user): lightweight editor mode.** Uses: light cutting, colour correction, sharpening, then shrinking
+  the file while keeping quality. Sketch: mark in/out on the seek bar (preview as mpv A-B loop), export lossless
+  (`-c copy`, keyframe-accurate) or exact (re-encode, hardware encoder via termux-binder-pool, HEVC 10-bit keeps
+  HDR), filters from the monster ffmpeg (eq/curves/LUT, cas/unsharp), size = HEVC/AV1 at a quality target; export in
+  the background with an island progress pill. Not started; needs its own scope round with the user.

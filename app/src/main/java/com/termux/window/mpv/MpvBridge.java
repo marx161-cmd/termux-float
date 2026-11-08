@@ -56,6 +56,15 @@ public final class MpvBridge {
 
     /** The vo to use whenever a surface is attached (e.g. "gpu", "mediacodec_embed"). */
     public static synchronized void setVo(String vo) { configuredVo = vo; }
+    public static synchronized String vo() { return configuredVo; }
+
+    /** Change the vo now (if a surface is attached) and for later attaches. */
+    public static synchronized void switchVo(String vo) {
+        if (vo.equals(configuredVo)) return;
+        configuredVo = vo;
+        if (surfaceAttached) setPropertyString("vo", vo);
+        Log.i(TAG, "vo -> " + vo + (surfaceAttached ? " (live)" : ""));
+    }
 
     /** Attach a surface: wid first, then the real vo (it may have been "null" after a detach). */
     public static synchronized void attachSurface(Surface s) {

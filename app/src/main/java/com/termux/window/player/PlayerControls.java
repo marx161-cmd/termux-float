@@ -28,7 +28,7 @@ final class PlayerControls {
     static final int TEAL = 0xFF66FFE8;
     private static final long HIDE_MS = 3000, TICK_MS = 1000;
 
-    interface Host { void onClose(); void onPip(); }
+    interface Host { void onClose(); void onPip(); void onBrowse(); }
 
     final FrameLayout root;
     private final View top, bottom;
@@ -56,8 +56,10 @@ final class PlayerControls {
         title.setSingleLine(true);
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         t.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        t.addView(button(c, R.drawable.ic_folder_open, "Browse", 48, v -> host.onBrowse()));
+        t.getChildAt(1).setId(R.id.ctl_browse);
         t.addView(button(c, R.drawable.ic_close, "Close", 48, v -> host.onClose()));
-        t.getChildAt(1).setId(R.id.ctl_close);
+        t.getChildAt(2).setId(R.id.ctl_close);
         t.setId(R.id.ctl_top);
         top = t;
         root.addView(t, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));

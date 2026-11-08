@@ -62,6 +62,15 @@
                 <action android:name="android.service.dreams.DreamService" />
             </intent-filter>
         </service>
+        <!-- the player's own file browser; launcher entry "Player" (scope 2026-11-08) -->
+        <activity android:name=".player.BrowseActivity" android:exported="true" android:label="Player"
+            android:theme="@style/Theme.FloatPlayer" android:taskAffinity="com.termux.window.player"
+            android:excludeFromRecents="true" android:configChanges="orientation|screenSize|screenLayout|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
         <!-- comrade remote: MQTT status -> "comrade" media card; started at boot and on first app start -->
         <service android:name=".remote.RemoteService" android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
