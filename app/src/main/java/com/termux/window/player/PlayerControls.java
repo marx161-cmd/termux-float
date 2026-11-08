@@ -93,8 +93,6 @@ final class PlayerControls {
         b.addView(time);
         LinearLayout row = new LinearLayout(c);
         row.setGravity(Gravity.CENTER);
-        row.addView(button(c, R.drawable.ic_replay_10, "Back 10 seconds", 56, v -> seekBy(-10)));
-        row.getChildAt(0).setId(R.id.ctl_back10);
         playPause = button(c, R.drawable.ic_pause, "Pause", 72, v -> {
             PlayerService ps = PlayerService.get();
             if (ps != null) ps.togglePause();
@@ -103,8 +101,6 @@ final class PlayerControls {
         });
         playPause.setId(R.id.ctl_playpause);
         row.addView(playPause);
-        row.addView(button(c, R.drawable.ic_forward_10, "Forward 10 seconds", 56, v -> seekBy(10)));
-        row.getChildAt(2).setId(R.id.ctl_fwd10);
         pip = button(c, R.drawable.ic_pip, "Picture in picture", 56, v -> host.onPip());
         pip.setId(R.id.ctl_pip);
         row.addView(pip);
@@ -120,6 +116,8 @@ final class PlayerControls {
         pip.setVisibility(v ? View.VISIBLE : View.GONE);
         if (!v) setShown(true); else poke();
     }
+
+    boolean isShown() { return shown; }
 
     /** Tap on the screen (video): toggle. */
     void toggle() { if (!video) return; if (shown) setShown(false); else { setShown(true); poke(); } }
@@ -144,11 +142,6 @@ final class PlayerControls {
         if (video && shown && ps != null && !ps.isPaused() && !dragging) h.postDelayed(hide, HIDE_MS);
     }
 
-    private void seekBy(double s) {
-        PlayerService ps = PlayerService.get();
-        if (ps != null) ps.seekRelative(s);
-        poke();
-    }
 
     private double dur() { PlayerService ps = PlayerService.get(); return ps == null ? 0 : ps.duration(); }
 

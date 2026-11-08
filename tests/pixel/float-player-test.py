@@ -1081,7 +1081,7 @@ def case_controls_pip():
     stop()
 
 
-CASES.update({"controls_pause": case_controls_pause, "controls_skip": case_controls_skip,
+CASES.update({"controls_pause": case_controls_pause,
               "controls_autohide": case_controls_autohide, "controls_close": case_controls_close,
               "controls_pip": case_controls_pip})
 
@@ -1259,6 +1259,84 @@ def case_browse_queue():
 
 CASES.update({"browse_play": case_browse_play, "browse_folder": case_browse_folder, "browse_fav": case_browse_fav,
               "browse_queue": case_browse_queue})
+
+
+# ---------------- touch gestures (scope 2026-11-08, user design) ----------------
+
+def ui_size(view_id):
+    """(w, h) of the first visible view with this id in the top activity."""
+    out = sh("dumpsys activity top", timeout=20)
+    j = out.rfind("ACTIVITY com.termux.window/")
+    for line in (out[j:] if j >= 0 else "").splitlines():
+        m = VIEW.match(line)
+        if m and m.group(7) == "app:id/" + view_id and m.group(2) != "G":
+            return int(m.group(5)) - int(m.group(3)), int(m.group(6)) - int(m.group(4))
+    return None
+
+
+def video_up(fixture="h264_1080p.mp4"):
+    sh("/system/bin/am force-stop " + PKG); time.sleep(1)
+    view("file://" + FIX + fixture)
+    ok = wait_for(lambda: (prop("time-pos") or 0) > 1, 15)
+    ipc("set_property", "loop-file", "inf")
+    time.sleep(4)                         # menu shown at open auto-hides after 3 s
+    return ok
+
+
+def case_gesture_scrub():
+    """Horizontal drag scrubs; a fast drag covers more time than an equally long slow one."""
+    video_up("h264_long.mp4"); ipc("set_property", "pause", True); ipc("seek", 5, "absolute"); time.sleep(1)
+    a = prop("time-pos") or 0
+    sh("input swipe 400 1700 800 1700 1500"); time.sleep(1.5)        # slow, 400 px
+    b = prop("time-pos") or 0
+    ipc("seek", 5, "absolute"); time.sleep(1)
+    sh("input swipe 400 1700 800 1700 120"); time.sleep(1.5)         # fast, same 400 px
+    c = prop("time-pos") or 0
+    sh("input swipe 800 1700 400 1700 1500"); time.sleep(1.5)        # back = earlier
+    d = prop("time-pos") or 0
+    ok = b > a + 3 and c - 5 > (b - a) * 1.5 and d < c
+    result("PASS" if ok else "FAIL", "gesture_scrub", f"(120 s clip) slow +{b - a:.1f}s, fast +{c - 5:.1f}s, back {c:.1f}->{d:.1f}")
+    stop()
+
+
+def case_gesture_playpause():
+    """Invisible tap zone top right (below the status bar) toggles pause; no menu needed."""
+    video_up()
+    sh("input tap 1180 230"); time.sleep(1); p1 = prop("pause")
+    sh("input tap 1180 230"); time.sleep(1); p2 = prop("pause")
+    result("PASS" if p1 is True and p2 is False else "FAIL", "gesture_playpause", f"tap1 pause={p1}, tap2 pause={p2}")
+    stop()
+
+
+def case_gesture_menu():
+    """Tap in empty space shows the menu (seek bar + browser); no ±10 s buttons any more."""
+    video_up()
+    hidden = not ui_views().get("ctl_seek")
+    sh("input tap 640 1500"); time.sleep(0.8)
+    v = ui_views()
+    shown = bool(v.get("ctl_seek")) and bool(v.get("ctl_browse"))
+    no_jumps = "ctl_back10" not in v and "ctl_fwd10" not in v
+    ok = hidden and shown and no_jumps
+    result("PASS" if ok else "FAIL", "gesture_menu", f"hidden before={hidden} shown after tap={shown} no ±10 buttons={no_jumps}")
+    stop()
+
+
+def case_gesture_zoom():
+    """Vertical drag on the left half zooms the video (bigger than fit); down again shrinks back."""
+    video_up()
+    w0 = (ui_size("player_surface") or (0, 0))[0]
+    sh("input swipe 300 1900 300 1100 600"); time.sleep(1)          # up = zoom in
+    w1 = (ui_size("player_surface") or (0, 0))[0]
+    sh("input swipe 300 1100 300 2300 600"); time.sleep(1)          # down = back to fit (not below)
+    w2 = (ui_size("player_surface") or (0, 0))[0]
+    playing = prop("pause") is False
+    ok = w0 > 0 and w1 > w0 * 1.3 and abs(w2 - w0) <= 4 and playing
+    result("PASS" if ok else "FAIL", "gesture_zoom", f"width fit={w0} zoomed={w1} back={w2} still playing={playing}")
+    stop()
+
+
+CASES.update({"gesture_scrub": case_gesture_scrub, "gesture_playpause": case_gesture_playpause,
+              "gesture_menu": case_gesture_menu, "gesture_zoom": case_gesture_zoom})
 
 if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1] not in CASES:

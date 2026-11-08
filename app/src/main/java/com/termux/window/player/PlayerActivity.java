@@ -29,6 +29,8 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
     private FrameLayout root;
     private double aspect;
     private PlayerControls controls;
+    private float zoom = 1f, pinch = 1f, rot;    // gestures: zoom (left drag) x live pinch, live twist
+    private android.widget.TextView hint;
 
     static void finishIfShown() { if (shown != null) shown.finish(); }
 
@@ -41,6 +43,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
         surfaceView = new SurfaceView(this);
         surfaceView.getHolder().addCallback(this);
         surfaceView.setVisibility(View.GONE);        // shown once the video's aspect is known
+        surfaceView.setId(com.termux.window.R.id.player_surface);
         root.addView(surfaceView, new FrameLayout.LayoutParams(1, 1, Gravity.CENTER));
         root.addOnLayoutChangeListener((v, l, t, r, bt, ol, ot, or, ob) -> layoutSurface());
         controls = new PlayerControls(this, new PlayerControls.Host() {
@@ -49,7 +52,16 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
             @Override public void onPip() { if (aspect > 0 && Build.VERSION.SDK_INT >= 26) L("pip button -> " + enterPictureInPictureMode(pipParams())); }
         });
         root.addView(controls.root, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        root.setOnClickListener(v -> controls.toggle());
+        hint = new android.widget.TextView(this);
+        hint.setTextColor(0xFFFFFFFF);
+        hint.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 22);
+        hint.setShadowLayer(8, 0, 0, 0xCC000000);
+        hint.setVisibility(View.GONE);
+        FrameLayout.LayoutParams hl = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL | Gravity.TOP);
+        hl.topMargin = Math.round(160 * getResources().getDisplayMetrics().density);
+        root.addView(hint, hl);
+        root.setOnTouchListener(new PlayerGestures(root, gestureHost()));
         controls.setVideo(false);                    // music layout until a video aspect arrives
         setContentView(root);
         shown = this;
@@ -126,12 +138,15 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
         updatePipParams();
     }
 
-    /** Largest rect with the video's aspect inside the window, centred. */
+    /** Largest rect with the video's aspect inside the window, centred; x zoom (left drag) x pinch (live). */
     private void layoutSurface() {
         int W = root.getWidth(), H = root.getHeight();
         if (aspect <= 0 || W == 0 || H == 0) return;
         int w = W, h = (int) Math.round(W / aspect);
         if (h > H) { h = H; w = (int) Math.round(H * aspect); }
+        float f = isInPipCompat() ? 1f : zoom * pinch;
+        w = Math.max(1, Math.round(w * f)); h = Math.max(1, Math.round(h * f));
+        surfaceView.setRotation(isInPipCompat() ? 0 : rot);
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) surfaceView.getLayoutParams();
         if (lp.width != w || lp.height != h) { lp.width = w; lp.height = h; surfaceView.setLayoutParams(lp); }
     }
@@ -179,8 +194,44 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
     @Override public void onPictureInPictureModeChanged(boolean inPip, Configuration c) {
         super.onPictureInPictureModeChanged(inPip, c);
         L("pip changed -> " + inPip);
+        if (inPip) { zoom = 1f; pinch = 1f; rot = 0; }
         controls.setInPip(inPip);
         layoutSurface();
+    }
+
+    private PlayerGestures.Host gestureHost() {
+        return new PlayerGestures.Host() {
+            @Override public boolean hasVideo() { return aspect > 0; }
+            @Override public void toggleMenu() { controls.toggle(); }
+            @Override public void togglePause() { PlayerService s = PlayerService.get(); if (s != null) s.togglePause(); }
+            @Override public double scrubStart() {
+                PlayerService s = PlayerService.get();
+                return s != null && s.duration() > 0 ? s.position() : -1;
+            }
+            @Override public void scrubTo(double t, boolean exact) { PlayerService s = PlayerService.get(); if (s != null) s.scrubTo(t, exact); }
+            @Override public double duration() { PlayerService s = PlayerService.get(); return s == null ? 0 : s.duration(); }
+            @Override public float zoom() { return zoom; }
+            @Override public void setVideoScale(float z, float p, float r) { zoom = z; pinch = p; rot = r; layoutSurface(); }
+            @Override public void enterPip() {
+                if (Build.VERSION.SDK_INT >= 26) L("pinch -> enterPiP " + enterPictureInPictureMode(pipParams()));
+            }
+            @Override public void toggleOrientation() {
+                boolean land = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+                setRequestedOrientation(land ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT
+                        : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                L("twist -> " + (land ? "portrait" : "landscape"));
+            }
+            @Override public void hint(String t) {
+                if (t == null) hint.setVisibility(View.GONE);
+                else { hint.setText(t); hint.setVisibility(View.VISIBLE); }
+            }
+            @Override public int topRightZoneBottom() {
+                int top = 0;
+                if (Build.VERSION.SDK_INT >= 30 && root.getRootWindowInsets() != null)
+                    top = root.getRootWindowInsets().getInsets(android.view.WindowInsets.Type.statusBars()).top;
+                return top + Math.round(120 * getResources().getDisplayMetrics().density);
+            }
+        };
     }
 
     private boolean isInPipCompat() { return Build.VERSION.SDK_INT >= 24 && isInPictureInPictureMode(); }

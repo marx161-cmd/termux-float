@@ -10,6 +10,7 @@
     <item name="ctl_pip" type="id" />
     <item name="ctl_seek" type="id" />
     <item name="ctl_browse" type="id" />
+    <item name="player_surface" type="id" />
     <item name="browse_tab_videos" type="id" />
     <item name="browse_tab_music" type="id" />
     <item name="browse_tab_favs" type="id" />

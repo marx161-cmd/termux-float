@@ -251,6 +251,10 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
     double position() { return live() ? num(MpvBridge.getPropertyString("time-pos")) : 0; }
     void togglePause() { if (live()) MpvBridge.command(new String[]{"cycle", "pause"}); }
     void seekRelative(double s) { if (live()) MpvBridge.command(new String[]{"seek", String.valueOf(s), "relative"}); }
+    /** Scrub gesture: fast keyframe seeks while dragging, one exact seek on release. */
+    void scrubTo(double s, boolean exact) {
+        if (live()) MpvBridge.command(new String[]{"seek", String.valueOf(s), exact ? "absolute+exact" : "absolute+keyframes"});
+    }
     void seekAbsolute(double s) { if (live()) MpvBridge.command(new String[]{"seek", String.valueOf(s), "absolute"}); }
     void onScreenGone() { Log.i(TAG, "screen gone"); }
 

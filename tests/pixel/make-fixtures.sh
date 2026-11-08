@@ -27,6 +27,9 @@ ssh -p 8022 "$PHONE" "mkdir -p $DEST"
 scp -q -P 8022 "$OUT"/*.mp4 "$OUT"/*.mkv "$OUT"/*.webm "$OUT"/*.opus "$PHONE:$DEST/"
 ssh -p 8022 "$PHONE" "cd $DEST && ffmpeg -hide_banner -loglevel error -y -i h264_1080p.mp4 -c:v libvvenc -preset faster -c:a copy vvc_1080p.mkv"
 
+# gesture scrub test: a 2-minute clip (fine vs fast scrub needs length)
+ssh -p 8022 "$PHONE" "cd $DEST && ffmpeg -hide_banner -loglevel error -nostdin -y -stream_loop 11 -i h264_1080p.mp4 -c copy h264_long.mp4"
+
 # browser tests: a 2-song "album" folder (sorts first in the fixture listing)
 ssh -p 8022 "$PHONE" "cd $DEST && mkdir -p album && cp tone.opus 'album/01 tone.opus' && cp tone.opus 'album/02 tone.opus'"
 
