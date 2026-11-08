@@ -57,6 +57,8 @@ final class PlayerControls {
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         t.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         t.addView(button(c, R.drawable.ic_close, "Close", 48, v -> host.onClose()));
+        t.getChildAt(1).setId(R.id.ctl_close);
+        t.setId(R.id.ctl_top);
         top = t;
         root.addView(t, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
 
@@ -66,6 +68,7 @@ final class PlayerControls {
         b.setPadding(pad, dp(c, 48), pad, dp(c, 32));
         seek = new SeekBar(c);
         seek.setContentDescription("Seek");
+        seek.setId(R.id.ctl_seek);
         seek.setMax(1000);
         seek.setProgressTintList(ColorStateList.valueOf(TEAL));
         seek.setThumbTintList(ColorStateList.valueOf(TEAL));
@@ -89,17 +92,22 @@ final class PlayerControls {
         LinearLayout row = new LinearLayout(c);
         row.setGravity(Gravity.CENTER);
         row.addView(button(c, R.drawable.ic_replay_10, "Back 10 seconds", 56, v -> seekBy(-10)));
+        row.getChildAt(0).setId(R.id.ctl_back10);
         playPause = button(c, R.drawable.ic_pause, "Pause", 72, v -> {
             PlayerService ps = PlayerService.get();
             if (ps != null) ps.togglePause();
             h.postDelayed(PlayerControls.this::update, 150);
             poke();
         });
+        playPause.setId(R.id.ctl_playpause);
         row.addView(playPause);
         row.addView(button(c, R.drawable.ic_forward_10, "Forward 10 seconds", 56, v -> seekBy(10)));
+        row.getChildAt(2).setId(R.id.ctl_fwd10);
         pip = button(c, R.drawable.ic_pip, "Picture in picture", 56, v -> host.onPip());
+        pip.setId(R.id.ctl_pip);
         row.addView(pip);
         b.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        b.setId(R.id.ctl_bottom);
         bottom = b;
         root.addView(b, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
     }

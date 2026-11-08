@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- player-screen controls: ids so phone tests can find them in `dumpsys activity top` -->
+<resources>
+    <item name="ctl_top" type="id" />
+    <item name="ctl_bottom" type="id" />
+    <item name="ctl_close" type="id" />
+    <item name="ctl_back10" type="id" />
+    <item name="ctl_playpause" type="id" />
+    <item name="ctl_fwd10" type="id" />
+    <item name="ctl_pip" type="id" />
+    <item name="ctl_seek" type="id" />
+</resources>

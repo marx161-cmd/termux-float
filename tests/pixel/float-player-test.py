@@ -944,18 +944,43 @@ CASES.update({"remote_card_while_local": case_remote_card_while_local, "remote_k
 
 # ---------------- plan 3: player-screen controls ----------------
 
-def ui_nodes():
-    sh("uiautomator dump /sdcard/Download/float-ui.xml", timeout=20)
-    x = sh("cat /sdcard/Download/float-ui.xml")
-    sh("rm -f /sdcard/Download/float-ui.xml")
-    return re.findall(r'<node [^>]*content-desc="([^"]*)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', x)
+CTL = {"Close": "ctl_close", "Back 10 seconds": "ctl_back10", "Forward 10 seconds": "ctl_fwd10",
+       "Picture in picture": "ctl_pip", "Seek": "ctl_seek", "Pause": "ctl_playpause", "Play": "ctl_playpause"}
+VIEW = re.compile(r"^( *)\S+\{\S+ (\S)\S* \S+ (-?\d+),(-?\d+)-(-?\d+),(-?\d+)(?: #\S+ ([^}\s]+))?")
+
+
+def ui_views():
+    """Visible views of the top activity with ids: id -> (cx, cy). From `dumpsys activity top` (works while the screen
+    keeps changing, unlike uiautomator, which waits for an idle UI forever). Bounds there are parent-relative."""
+    out = sh("dumpsys activity top", timeout=20)
+    i = out.rfind("PlayerActivity")
+    if "View Hierarchy" not in out or i < 0:
+        return {}
+    out = out[out.find("View Hierarchy", out.rfind("ACTIVITY com.termux.window/.player.PlayerActivity")):]
+    stack, found = [], {}                         # (indent, abs_left, abs_top, visible)
+    for line in out.splitlines()[1:]:
+        m = VIEW.match(line)
+        if not m:
+            if stack and not line.startswith("      "): break
+            continue
+        ind = len(m.group(1)); vis = m.group(2) != "G"       # controls hide with GONE
+        l, t, r, b = (int(m.group(k)) for k in (3, 4, 5, 6))
+        while stack and stack[-1][0] >= ind: stack.pop()
+        pl, pt, pv = (stack[-1][1], stack[-1][2], stack[-1][3]) if stack else (0, 0, True)
+        al, at, v = pl + l, pt + t, pv and vis
+        stack.append((ind, al, at, v))
+        vid = m.group(7)
+        if vid and vid.startswith("app:id/ctl_") and v:
+            found[vid[7:]] = (al + (r - l) // 2, at + (b - t) // 2)
+    return found
 
 
 def ui_find(desc):
-    for d, x1, y1, x2, y2 in ui_nodes():
-        if d == desc:
-            return ((int(x1) + int(x2)) // 2, (int(y1) + int(y2)) // 2)
-    return None
+    """'Pause'/'Play' also need mpv's state (same button)."""
+    c = ui_views().get(CTL[desc])
+    if c and desc in ("Pause", "Play") and (prop("pause") is True) != (desc == "Play"):
+        return None
+    return c
 
 
 def ui_tap(desc):
