@@ -11,3 +11,7 @@
 
 # JNI: native code calls MpvBridge.onEventNative and binds the native methods by name
 -keep class com.termux.window.mpv.MpvBridge { *; }
+
+# Paho MQTT (comrade remote): loads its network modules and logger by reflection
+-keep class org.eclipse.paho.client.mqttv3.** { *; }
+-dontwarn org.eclipse.paho.client.mqttv3.**

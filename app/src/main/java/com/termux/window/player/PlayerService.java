@@ -144,6 +144,7 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         MpvBridge.observe("metadata/by-key/artist", MpvBridge.FORMAT_STRING);
         mpvReady = true;
         getSystemService(NotificationManager.class).cancel(ERR_ID);   // an earlier "mpv missing" notice is stale now
+        com.termux.window.remote.RemoteService.setLocalLoaded(true);
         session = new LocalSession(this, new LocalSession.Callbacks() {
             // media keys / card: ignored unless a live mpv exists (never resurrect a stopped player)
             @Override public void play() { if (live()) MpvBridge.setPropertyString("pause", "no"); }
@@ -218,6 +219,7 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         tearingDown = true;
         main.removeCallbacksAndMessages(null);
         if (session != null) { session.release(); session = null; }
+        com.termux.window.remote.RemoteService.setLocalLoaded(false);
         synchronized (this) { pendingHook = -1; }
         attachedSurface = null; surfaceAttached = false;
         try { unregisterReceiver(screenReceiver); } catch (IllegalArgumentException ignored) {}
@@ -246,6 +248,7 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
             mpvReady = false; tearingDown = true; queuedPlay = null;
             main.removeCallbacksAndMessages(null);
             if (session != null) { session.release(); session = null; }
+            com.termux.window.remote.RemoteService.setLocalLoaded(false);
             try { unregisterReceiver(screenReceiver); } catch (IllegalArgumentException ignored) {}
             MpvBridge.setEventListener(null);
             Thread t = new Thread(() -> { MpvBridge.detachSurface(); MpvBridge.destroy(); Log.i(TAG, "mpv destroyed"); }, "mpv-destroy");

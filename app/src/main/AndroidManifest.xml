@@ -10,6 +10,7 @@
     <uses-permission android:name="android.permission.BIND_DREAM_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <application
         android:allowBackup="true"
@@ -61,6 +62,15 @@
                 <action android:name="android.service.dreams.DreamService" />
             </intent-filter>
         </service>
+        <!-- comrade remote: MQTT status -> "comrade" media card; started at boot and on first app start -->
+        <service android:name=".remote.RemoteService" android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+        <receiver android:name=".remote.BootReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
     </application>
 
 </manifest>

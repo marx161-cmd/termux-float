@@ -613,25 +613,26 @@ CASES.update({"teardown_race": case_teardown_race, "ipc_quit": case_ipc_quit, "v
 # ---------------- plan 3: MediaSession ----------------
 
 def session_block(tag=None):
-    """dumpsys media_session block(s) for our package; tag filters by session tag (e.g. 'comrade')."""
+    """One session's block from dumpsys media_session: from its header line '    <tag> com.termux.window/<tag>/<id>'
+    to the next session header. tag None = first session of our package."""
     out = sh("dumpsys media_session")
-    res = []
-    parts = out.split("package=" + PKG)
-    for i in range(1, len(parts)):
-        head = parts[i - 1][-300:]
-        blk = parts[i][:1500]
-        res.append(head + "package=" + PKG + blk)
-    if tag is not None:
-        res = [b for b in res if (" " + tag + " ") in b or ("tag=" + tag) in b or (tag + "/") in b]
-    return res[0] if res else ""
+    hdr = re.compile(r"^    (\S+) (\S+)/(\S+)/(\d+) \(userId=\d+\)$", re.M)
+    heads = list(hdr.finditer(out))
+    for i, m in enumerate(heads):
+        if m.group(2) != PKG or (tag is not None and m.group(3) != tag):
+            continue
+        end = heads[i + 1].start() if i + 1 < len(heads) else len(out)
+        return out[m.start():end]
+    return ""
 
 
 def local_session():
     return session_block("Float")
 
 
-def play_tone():
-    sh("/system/bin/am force-stop " + PKG); time.sleep(1)
+def play_tone(force_stop=True):
+    if force_stop:                 # (also kills the comrade remote: remote tests pass False)
+        sh("/system/bin/am force-stop " + PKG); time.sleep(1)
     view("file://" + FIX + "tone.opus", "audio/ogg")
     return wait_for(lambda: (prop("time-pos") or 0) > 1, 15)
 
@@ -652,7 +653,9 @@ def case_session_state():
 def case_session_keys():
     """Media key play-pause reaches mpv through the session."""
     play_tone(); time.sleep(1)
+    mbs = re.search(r"Media button session is (\S+)", sh("dumpsys media_session"))
     sh("cmd media_session dispatch play-pause"); time.sleep(1.5); p1 = prop("pause")
+    mbs = re.search(r"Media button session is (\S+)", sh("dumpsys media_session"))
     sh("cmd media_session dispatch play-pause"); time.sleep(1.5); p2 = prop("pause")
     result("PASS" if p1 is True and p2 is False else "FAIL", "session_keys", f"after key1 pause={p1}, key2 pause={p2}")
     stop()
@@ -771,7 +774,11 @@ def remote(action, **extras):
 
 
 def cpub(msg, topic=TP + "/comrade/media/status"):
-    sh(f"ssh -o BatchMode=yes {COMRADE} mosquitto_pub -h 127.0.0.1 -t {topic} -m {json.dumps(json.dumps(msg) if not isinstance(msg, str) else msg)}")
+    """Publish on comrade's broker. Two shells (phone, comrade) parse the line: quote for both."""
+    import shlex
+    payload = msg if isinstance(msg, str) else json.dumps(msg, separators=(",", ":"))
+    remote_cmd = f"mosquitto_pub -h 127.0.0.1 -t {shlex.quote(topic)} -m {shlex.quote(payload)}"
+    sh(f"ssh -o BatchMode=yes {COMRADE} {shlex.quote(remote_cmd)}")
 
 
 def fake(title="FloatTest", playing=True, **kw):
@@ -788,6 +795,13 @@ def remote_session():
 
 def remote_test_mode(**extras):
     remote("REMOTE_ON", prefix=TP, **extras); time.sleep(3)
+
+
+def rstatus():
+    try:
+        return open("/data/data/com.termux/files/usr/tmp/float-remote.status").read()
+    except OSError:
+        return ""
 
 
 def remote_restore():
@@ -833,11 +847,12 @@ def case_remote_gone():
 
 def case_remote_offline():
     """Unreachable broker: no crash, connect attempts back off (<= 7 in 40 s)."""
-    sh("logcat -c")
     remote_test_mode(port="1")
     time.sleep(40)
-    log = logcat()
-    tries = log.count("remote: connecting")
+    st = rstatus()
+    import re
+    m = re.search(r"attempts=(\d+)", st)
+    tries = int(m.group(1)) if m and "broker=100.108.8.60:1 " in st else -1
     crash = PKG in sh("logcat -d -b crash", timeout=10)
     alive = "RemoteService" in sh("dumpsys activity services " + PKG)
     ok = 1 <= tries <= 7 and not crash and alive
@@ -849,7 +864,7 @@ def case_remote_vs_local():
     """Local playback + comrade status ticks: local never paused; the media key goes to local (started last)."""
     remote_test_mode()
     cpub(fake()); wait_for(lambda: "FloatTest" in remote_session(), 8)
-    play_tone(); time.sleep(1)
+    play_tone(force_stop=False); time.sleep(1)
     paused_by_tick = False
     for _ in range(8):
         cpub(fake()); time.sleep(1)
@@ -857,11 +872,13 @@ def case_remote_vs_local():
     sub = subprocess.Popen(f"ssh -o BatchMode=yes {COMRADE} timeout 8 mosquitto_sub -h 127.0.0.1 -C 1 -t {TP}/comrade/action",
                            shell=True, stdout=subprocess.PIPE, text=True)
     time.sleep(2.5)
+    mbs = re.search(r"Media button session is (\S+)", sh("dumpsys media_session"))
     sh("cmd media_session dispatch play-pause"); time.sleep(1.5)
     local_paused = prop("pause") is True
     sent = (sub.communicate(timeout=15)[0] or "").strip()
     ok = not paused_by_tick and local_paused and sent == ""
-    result("PASS" if ok else "FAIL", "remote_vs_local", f"ticks paused local={paused_by_tick}, key paused local={local_paused}, key sent to comrade={sent!r}")
+    result("PASS" if ok else "FAIL", "remote_vs_local", f"ticks paused local={paused_by_tick}, key paused local={local_paused}, key sent to comrade={sent!r}, "
+           f"media button session={mbs.group(1) if mbs else '?'}")
     stop(); cpub({"players": []}); remote_restore()
 
 
@@ -882,6 +899,46 @@ def case_remote_art():
 
 CASES.update({"remote_card": case_remote_card, "remote_action": case_remote_action, "remote_gone": case_remote_gone,
               "remote_offline": case_remote_offline, "remote_vs_local": case_remote_vs_local, "remote_art": case_remote_art})
+
+
+def remote_notif_present():
+    n = sh("dumpsys notification --noredact")
+    return "pkg=com.termux.window" in n and "id=10 " in n.replace("id=10,", "id=10 ")
+
+
+def case_remote_card_while_local():
+    """Comrade card stays shown while local plays (only its media keys step back)."""
+    remote_test_mode()
+    cpub(fake()); wait_for(lambda: "FloatTest" in remote_session(), 8)
+    play_tone(force_stop=False); time.sleep(2)
+    cpub(fake(playing=False)); time.sleep(2)
+    shown = remote_notif_present()
+    paused_state = "PAUSED(2)" in remote_session()
+    result("PASS" if shown and paused_state else "FAIL", "remote_card_while_local",
+           f"comrade notification shown={shown}, card follows status={paused_state}")
+    stop(); cpub({"players": []}); remote_restore()
+
+
+def case_remote_keys_after_local():
+    """Local stopped -> the media key controls comrade again."""
+    remote_test_mode()
+    cpub(fake()); wait_for(lambda: "FloatTest" in remote_session(), 8)
+    play_tone(force_stop=False); time.sleep(1); stop(); time.sleep(1)
+    sub = subprocess.Popen(f"ssh -o BatchMode=yes {COMRADE} timeout 8 mosquitto_sub -h 127.0.0.1 -C 1 -t {TP}/comrade/action",
+                           shell=True, stdout=subprocess.PIPE, text=True)
+    time.sleep(2.5)
+    sh("cmd media_session dispatch play-pause")
+    sent = (sub.communicate(timeout=15)[0] or "").strip()
+    mbs = re.search(r"Media button session is (\S+)", sh("dumpsys media_session"))
+    ours = bool(mbs) and mbs.group(1).startswith(PKG + "/comrade/")
+    # Android routes keys by recent AUDIO playback; the comrade card plays none, so another app (TTS...) may win.
+    kind = "PASS" if sent.startswith("mpris.") else ("FAIL" if ours else "SKIP")
+    result(kind, "remote_keys_after_local",
+           f"comrade received {sent!r}, media button session={mbs.group(1) if mbs else '?'}")
+    cpub({"players": []}); remote_restore()
+
+
+CASES.update({"remote_card_while_local": case_remote_card_while_local, "remote_keys_after_local": case_remote_keys_after_local})
 
 if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1] not in CASES:
