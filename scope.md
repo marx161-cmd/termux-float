@@ -234,3 +234,15 @@ until the user sends reference screenshots. HDR auto-switch still an open user d
   (`-c copy`, keyframe-accurate) or exact (re-encode, hardware encoder via termux-binder-pool, HEVC 10-bit keeps
   HDR), filters from the monster ffmpeg (eq/curves/LUT, cas/unsharp), size = HEVC/AV1 at a quality target; export in
   the background with an island progress pill. Not started; needs its own scope round with the user.
+
+## 2026-11-08 — touch gestures replace most buttons (user design)
+User rejected the VLC-style gesture set (double-tap jumps, volume/brightness drags) and specified:
+- **Tap on empty space** = menu (seek bar, browser, close, PiP …); the middle of the screen stays free otherwise.
+- **Horizontal drag** = scrub (live picture; slow = fine, fast = whole file). No ±10 s jumps anywhere (buttons removed).
+- **Vertical drag, left half** = zoom (fit -> fill -> beyond), centred; no pan (horizontal drag is the scrub).
+- **Play/pause** = invisible tap zone top right, below the status bar's clock/battery. No visible button needed.
+- **Pinch in** = the video shrinks under the fingers and goes into PiP from that spot (seamless); released early =
+  springs back. **Pinch + twist** = rotate with the fingers, past ~45° -> landscape (twist back -> portrait).
+- Volume/brightness = system as usual. Right half vertical drag: free for later. Music screen: taps only.
+- Back gesture is only on the right edge, half height (user) -> no edge exclusion needed.
+Multi-touch (pinch/twist) can't be injected by `input` -> those are checked live by the user.
