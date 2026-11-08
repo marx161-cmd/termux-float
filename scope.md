@@ -188,3 +188,10 @@ remote (step 7).
 Fresh review: 0 critical, 6 important, all fixed with tests (shutdown races, IPC quit zombie, exported opener now
 whitelists content/http(s)/shared-storage files only, no video decoding without a surface, stale surface events,
 interim notification Play/Pause/Stop). 7 minors deferred (listed in the c64d402 commit's session summary / docs 80).
+
+## 2026-11-08 — plan 3 written (steps 5–7)
+`docs/plans/2026-11-08-float-player-session-remote.md`: (1) local MediaSession + MediaStyle notification replaces
+the interim one, island pill behaviour checked live; (2) hardening of the plan-2 minors a user can hit (missing/old
+libmpv notification, fd leak, onDestroy cleanup); (3) comrade remote = own Paho MQTT client + 2nd session
+"comrade", album art via Termux ssh, Cybersyn's media card disabled via cybersynctl; (4) player buttons — blocked
+until the user sends reference screenshots. HDR auto-switch still an open user decision.
