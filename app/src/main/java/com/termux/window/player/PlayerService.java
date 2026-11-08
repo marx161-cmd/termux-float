@@ -155,8 +155,11 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         return true;
     }
 
+    private volatile boolean screenForNextLoad;   // a user-opened file: show the screen once its tracks are known
+
     private void play(String uri) {
         Log.i(TAG, "loadfile " + uri);
+        screenForNextLoad = true;
         MpvBridge.command(new String[]{"loadfile", uri, "replace"});
         MpvBridge.setPropertyString("pause", "no");
     }
@@ -205,6 +208,15 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         Log.i(TAG, "video off");
     }
     void onScreenShown() { Log.i(TAG, "screen shown"); }
+
+    // ---- player-screen controls (main thread) ----
+    boolean isPaused() { return paused; }
+    String title() { return title; }
+    double duration() { return duration; }
+    double position() { return live() ? num(MpvBridge.getPropertyString("time-pos")) : 0; }
+    void togglePause() { if (live()) MpvBridge.command(new String[]{"cycle", "pause"}); }
+    void seekRelative(double s) { if (live()) MpvBridge.command(new String[]{"seek", String.valueOf(s), "relative"}); }
+    void seekAbsolute(double s) { if (live()) MpvBridge.command(new String[]{"seek", String.valueOf(s), "absolute"}); }
     void onScreenGone() { Log.i(TAG, "screen gone"); }
 
     /**
@@ -281,7 +293,11 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         try {                                    // every path continues the hook exactly once (else mpv blocks forever)
             if (!"on_preloaded".equals(name)) return;
             readVideoTrack();
+            // video: screen (as before); music: the controls screen, but only for a file the user opened
+            // (a playlist moving on must not pop the screen up again) and not into a locked/off screen
+            boolean userOpened = screenForNextLoad; screenForNextLoad = false;
             if (aspect > 0) main.post(() -> { if (mpvReady) showScreen(); });
+            else if (userOpened) main.post(() -> { if (mpvReady && !screenOff) showScreen(); });
             boolean hasAudio = false;
             int n = (int) num(MpvBridge.getPropertyString("track-list/count"));
             for (int t = 0; t < n; t++) if ("audio".equals(MpvBridge.getPropertyString("track-list/" + t + "/type"))) hasAudio = true;

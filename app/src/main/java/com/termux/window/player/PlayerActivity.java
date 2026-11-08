@@ -28,6 +28,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
     private SurfaceView surfaceView;
     private FrameLayout root;
     private double aspect;
+    private PlayerControls controls;
 
     static void finishIfShown() { if (shown != null) shown.finish(); }
 
@@ -42,6 +43,13 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
         surfaceView.setVisibility(View.GONE);        // shown once the video's aspect is known
         root.addView(surfaceView, new FrameLayout.LayoutParams(1, 1, Gravity.CENTER));
         root.addOnLayoutChangeListener((v, l, t, r, bt, ol, ot, or, ob) -> layoutSurface());
+        controls = new PlayerControls(this, new PlayerControls.Host() {
+            @Override public void onClose() { L("close button"); finish(); }      // audio continues
+            @Override public void onPip() { if (aspect > 0 && Build.VERSION.SDK_INT >= 26) L("pip button -> " + enterPictureInPictureMode(pipParams())); }
+        });
+        root.addView(controls.root, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        root.setOnClickListener(v -> controls.toggle());
+        controls.setVideo(false);                    // music layout until a video aspect arrives
         setContentView(root);
         shown = this;
     }
@@ -77,10 +85,13 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
         L("start pip=" + isInPipCompat());
         PlayerService s = PlayerService.get();
         if (s != null) { s.setUi(this); s.onScreenShown(); }
+        controls.setInPip(isInPipCompat());
+        controls.start();
     }
 
     @Override protected void onStop() {
         super.onStop();
+        controls.stop();
         L("stop pip=" + isInPipCompat() + " finishing=" + isFinishing());
         // Pushed to the background WITHOUT PiP (gesture home via the launcher's FallbackSwipeHandler refuses PiP
         // requests, 2026-11-07): re-open straight into PiP. Not when the screen just turned off.
@@ -108,6 +119,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
     // ---- video geometry ----
     @Override public void onVideoAspect(double a) {
         aspect = a;
+        controls.setVideo(a > 0);
         surfaceView.setVisibility(a > 0 ? View.VISIBLE : View.GONE);
         layoutSurface();
         updatePipParams();
@@ -166,6 +178,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
     @Override public void onPictureInPictureModeChanged(boolean inPip, Configuration c) {
         super.onPictureInPictureModeChanged(inPip, c);
         L("pip changed -> " + inPip);
+        controls.setInPip(inPip);
         layoutSurface();
     }
 

@@ -484,12 +484,13 @@ def case_audio_file():
     sh("/system/bin/am force-stop " + PKG); time.sleep(1)
     view("file://" + FIX + "tone.opus", "audio/ogg")
     ok = wait_for(lambda: (prop("time-pos") or 0) > 1, 15)
-    shown = "PlayerActivity" in sh("dumpsys activity activities | grep -i resumed")
+    shown = wait_for(lambda: "PlayerActivity" in sh("dumpsys activity activities | grep -i resumed"), 5)
+    controls = wait_for(lambda: ui_find("Pause"), 5)
     codecs = hw_video_codecs()
     if not ok: result("FAIL", "audio_file", "not playing")
-    elif shown: result("FAIL", "audio_file", "player screen shown for an audio file (no controls yet -> blocks touches)")
+    elif not shown or not controls: result("FAIL", "audio_file", f"screen={bool(shown)} controls={bool(controls)} (music = controls over see-through)")
     elif codecs: result("FAIL", "audio_file", f"{codecs} hw video codecs")
-    else: result("PASS", "audio_file", "plays, no screen, no video codec")
+    else: result("PASS", "audio_file", "plays, controls screen shown, no video codec")
     stop()
 
 
@@ -939,6 +940,100 @@ def case_remote_keys_after_local():
 
 
 CASES.update({"remote_card_while_local": case_remote_card_while_local, "remote_keys_after_local": case_remote_keys_after_local})
+
+
+# ---------------- plan 3: player-screen controls ----------------
+
+def ui_nodes():
+    sh("uiautomator dump /sdcard/Download/float-ui.xml", timeout=20)
+    x = sh("cat /sdcard/Download/float-ui.xml")
+    sh("rm -f /sdcard/Download/float-ui.xml")
+    return re.findall(r'<node [^>]*content-desc="([^"]*)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', x)
+
+
+def ui_find(desc):
+    for d, x1, y1, x2, y2 in ui_nodes():
+        if d == desc:
+            return ((int(x1) + int(x2)) // 2, (int(y1) + int(y2)) // 2)
+    return None
+
+
+def ui_tap(desc):
+    c = ui_find(desc)
+    if c:
+        sh(f"input tap {c[0]} {c[1]}")
+    return c
+
+
+def play_video_screen():
+    sh("/system/bin/am force-stop " + PKG); time.sleep(1)
+    view("file://" + FIX + "h264_1080p.mp4")
+    return wait_for(lambda: (prop("time-pos") or 0) > 1, 15)
+
+
+def show_controls():
+    if not ui_find("Pause") and not ui_find("Play"):
+        sh("input tap 640 1428")           # centre tap toggles the controls
+        time.sleep(0.8)
+
+
+def case_controls_pause():
+    play_video_screen(); show_controls()
+    t1 = ui_tap("Pause"); time.sleep(1); p1 = prop("pause")
+    show_controls()
+    t2 = ui_tap("Play"); time.sleep(1); p2 = prop("pause")
+    ok = t1 and t2 and p1 is True and p2 is False
+    result("PASS" if ok else "FAIL", "controls_pause", f"pause button={bool(t1)} -> pause={p1}; play button={bool(t2)} -> pause={p2}")
+    stop()
+
+
+def case_controls_skip():
+    play_video_screen(); show_controls(); time.sleep(0.5)
+    a = prop("time-pos") or 0
+    t = ui_tap("Forward 10 seconds"); time.sleep(1.5)
+    b = prop("time-pos") or 0
+    show_controls()
+    ui_tap("Back 10 seconds"); time.sleep(1.5)
+    c = prop("time-pos") or 0
+    ok = t and b - a >= 8 and b - c >= 8
+    result("PASS" if ok else "FAIL", "controls_skip", f"t {a:.1f} -> +10 {b:.1f} -> -10 {c:.1f}")
+    stop()
+
+
+def case_controls_autohide():
+    play_video_screen(); show_controls()
+    vis = bool(ui_find("Pause"))
+    time.sleep(5)
+    hidden = not ui_find("Pause")
+    sh("input tap 640 1428"); time.sleep(0.8)
+    back = bool(ui_find("Pause"))
+    ok = vis and hidden and back
+    result("PASS" if ok else "FAIL", "controls_autohide", f"shown={vis} hidden after 5 s={hidden} tap shows again={back}")
+    stop()
+
+
+def case_controls_close():
+    play_video_screen(); show_controls()
+    t = ui_tap("Close"); time.sleep(2)
+    gone = "PlayerActivity" not in sh("dumpsys activity activities | grep -i resumed")
+    a = prop("time-pos") or 0; time.sleep(2); b = prop("time-pos") or 0
+    ok = t and gone and b > a and prop("vid") is False
+    result("PASS" if ok else "FAIL", "controls_close", f"close={bool(t)} screen gone={gone} audio {a:.1f}->{b:.1f} vid={prop('vid')}")
+    stop()
+
+
+def case_controls_pip():
+    play_video_screen(); show_controls()
+    t = ui_tap("Picture in picture"); time.sleep(2)
+    win = sh("dumpsys window windows")
+    pip = "mWindowingMode=pinned" in (win[win.find("PlayerActivity}"):][:6000] if "PlayerActivity}" in win else "")
+    result("PASS" if t and pip else "FAIL", "controls_pip", f"pip button={bool(t)} pinned={pip}")
+    stop()
+
+
+CASES.update({"controls_pause": case_controls_pause, "controls_skip": case_controls_skip,
+              "controls_autohide": case_controls_autohide, "controls_close": case_controls_close,
+              "controls_pip": case_controls_pip})
 
 if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1] not in CASES:
