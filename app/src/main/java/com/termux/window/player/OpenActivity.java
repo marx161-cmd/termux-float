@@ -35,6 +35,9 @@ public class OpenActivity extends Activity {
             // "av://lavfi:" etc. from another app must never reach it (final review 2026-11-08).
         }
         Log.i(PlayerService.TAG, "VIEW " + uri + " -> " + target);
+        // any user entry revives the comrade remote (a force-stop kills it with no restart; never reconfigures)
+        startService(new Intent(this, com.termux.window.remote.RemoteService.class)
+                .setAction(com.termux.window.remote.RemoteService.ACTION_REMOTE_ENSURE));
         if (target != null) {
             startService(new Intent(this, PlayerService.class).setAction(PlayerService.ACTION_PLAY).putExtra("uri", target));
         }

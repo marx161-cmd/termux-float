@@ -195,3 +195,21 @@ the interim one, island pill behaviour checked live; (2) hardening of the plan-2
 libmpv notification, fd leak, onDestroy cleanup); (3) comrade remote = own Paho MQTT client + 2nd session
 "comrade", album art via Termux ssh, Cybersyn's media card disabled via cybersynctl; (4) player buttons — blocked
 until the user sends reference screenshots. HDR auto-switch still an open user decision.
+
+## 2026-11-08 — plan 3 built; divergences from the plan (flagged by the final review)
+- **Comrade remote = its own always-running `RemoteService`** (started at boot / app update / any file open; plain
+  started service, foreground only while comrade has a player), not part of `PlayerService` as the plan sketched —
+  the card must exist when nothing plays locally. State file `$PREFIX/tmp/float-remote.status`.
+- **Cybersyn's card retired by a code change** (Cybersyn 0.2.81, 3c8c7237): it was hard-coded always-on, not a profile,
+  so `cybersynctl` could not switch it off.
+- **Media keys:** headset/BT keys go to the local player while a file is loaded (Android routes keys to the app
+  that last played AUDIO and re-picks only when audio starts; the comrade card plays none — measured, forcing a
+  re-pick left keys going nowhere). Comrade is controlled with its card buttons. Android also hands the key session to
+  the comrade card (even inactive) when it appears/plays/disappears, so a playing local file re-asserts itself with a
+  silent PAUSED->PLAYING session blip (no audio pause). `MediaKeys` keeps the sessions'
+  active flags sensible (last to start playing; a finished/stopped local file shows STOPPED and gives up).
+- **Island pill:** a MediaStyle notification already shows as the normal media card in the island (user screenshot) —
+  no progress-bar trick needed.
+- **Controls:** plain Material for now (user: "just wire in google's material stack, optics bit by bit"); music opened
+  by the user now gets the see-through controls screen.
+- HDR auto-switch: still the user's open decision.

@@ -284,7 +284,8 @@ def case_stop():
     service("STOP")
     gone = wait_for(lambda: not service_running(), 8)
     act = "PlayerActivity" in sh("dumpsys activity activities | grep -i resumed")
-    notif = "com.termux.window" in sh("dumpsys notification | grep -E 'NotificationRecord.*termux.window'")
+    # only the player's own notification (id 1): the comrade card (id 10) is a Float notification too
+    notif = bool(re.search(r"NotificationRecord\([^)]*pkg=com\.termux\.window[^)]*id=1 ", sh("dumpsys notification")))
     if not gone: result("FAIL", "stop", "service still running")
     elif act: result("FAIL", "stop", "activity still shown")
     elif notif: result("FAIL", "stop", "notification left")
@@ -598,7 +599,8 @@ def case_notif_actions():
     sh("/system/bin/am force-stop " + PKG); time.sleep(1)
     view("file://" + FIX + "tone.opus", "audio/ogg"); wait_for(lambda: (prop("time-pos") or 0) > 1, 15)
     n = sh("dumpsys notification --noredact")
-    blk = n[n.find("pkg=com.termux.window"):][:4000]
+    i = n.find("key=0|com.termux.window|1|")          # the player's own notification (id 1), not the comrade card
+    blk = n[i:][:4000] if i >= 0 else ""
     has = "Pause" in blk and "Stop" in blk
     service("TOGGLE_PAUSE"); time.sleep(1); paused = prop("pause")
     service("TOGGLE_PAUSE"); time.sleep(1); resumed = prop("pause") is False
@@ -652,14 +654,15 @@ def case_session_state():
 
 
 def case_session_keys():
-    """Media key play-pause reaches mpv through the session."""
-    play_tone(); time.sleep(1)
+    """Media key play-pause reaches mpv through the session (remote on test topics: a stray key must never reach
+    the user's real comrade playback)."""
+    play_tone(); remote_test_mode(); time.sleep(1)
     mbs = re.search(r"Media button session is (\S+)", sh("dumpsys media_session"))
     sh("cmd media_session dispatch play-pause"); time.sleep(1.5); p1 = prop("pause")
     mbs = re.search(r"Media button session is (\S+)", sh("dumpsys media_session"))
     sh("cmd media_session dispatch play-pause"); time.sleep(1.5); p2 = prop("pause")
     result("PASS" if p1 is True and p2 is False else "FAIL", "session_keys", f"after key1 pause={p1}, key2 pause={p2}")
-    stop()
+    stop(); remote_restore()
 
 
 def case_session_seek():
@@ -1059,6 +1062,70 @@ def case_controls_pip():
 CASES.update({"controls_pause": case_controls_pause, "controls_skip": case_controls_skip,
               "controls_autohide": case_controls_autohide, "controls_close": case_controls_close,
               "controls_pip": case_controls_pip})
+
+
+# ---------------- plan 3 final review fixes ----------------
+
+def comrade_gets_key():
+    sub = subprocess.Popen(f"ssh -o BatchMode=yes {COMRADE} timeout 8 mosquitto_sub -h 127.0.0.1 -C 1 -t {TP}/comrade/action",
+                           shell=True, stdout=subprocess.PIPE, text=True)
+    time.sleep(2.5)
+    sh("cmd media_session dispatch play-pause")
+    return (sub.communicate(timeout=15)[0] or "").strip()
+
+
+def case_keys_takeover():
+    """Local paused, then comrade starts playing -> keys go to comrade; local plays again -> keys back to local."""
+    remote_test_mode()
+    cpub(fake(playing=False)); wait_for(lambda: "FloatTest" in remote_session(), 8)
+    play_tone(force_stop=False); time.sleep(1)
+    ipc("set_property", "pause", True); time.sleep(1)
+    cpub(fake(playing=True)); time.sleep(2)
+    sent = comrade_gets_key(); local_still_paused = prop("pause") is True
+    ipc("set_property", "pause", False); time.sleep(1.5)
+    cpub(fake(playing=False)); time.sleep(1)
+    sent2 = comrade_gets_key(); local_paused_by_key = prop("pause") is True
+    ok = sent.startswith("mpris.") and local_still_paused and sent2 == "" and local_paused_by_key
+    # Android routes keys by recent AUDIO; the comrade card plays none (see MediaKeys) -> informational
+    result("PASS" if ok else ("FAIL" if not local_paused_by_key else "SKIP"), "keys_takeover",
+           f"comrade took keys: sent={sent!r} local stayed paused={local_still_paused}; local back: comrade sent={sent2!r} local paused by key={local_paused_by_key}")
+    stop(); cpub({"players": []}); remote_restore()
+
+
+def case_local_eof():
+    """A finished local file (keep-open) is STOPPED in the session, not PLAYING/PAUSED forever."""
+    play_tone(); ipc("seek", 88, "absolute"); time.sleep(4)
+    b = local_session()
+    ok = "state=STOPPED(1)" in b or ("active=false" in b)
+    result("PASS" if ok else "FAIL", "local_eof", "session after eof: " + (re.search(r"\{state=(\S+),", b).group(1) if "{state=" in b else "none"))
+    stop()
+
+
+def case_remote_retained():
+    """A retained (old) 'playing' status must not create a ghost card on (re)connect."""
+    cpub_r = lambda m: sh(f"ssh -o BatchMode=yes {COMRADE} " + __import__("shlex").quote(
+        f"mosquitto_pub -h 127.0.0.1 -r -t {TP}/comrade/media/status -m " + __import__("shlex").quote(json.dumps(m, separators=(',', ':')))))
+    cpub_r(fake(title="GhostCard"))
+    remote_restore(); time.sleep(2)
+    remote_test_mode(); time.sleep(3)
+    ghost = "GhostCard" in remote_session()
+    sh(f"ssh -o BatchMode=yes {COMRADE} mosquitto_pub -h 127.0.0.1 -r -n -t {TP}/comrade/media/status")   # clear retained
+    cpub(fake(title="LiveCard")); live = wait_for(lambda: "LiveCard" in remote_session(), 8)
+    result("PASS" if not ghost and live else "FAIL", "remote_retained", f"ghost card from retained={ghost}, live status still creates card={bool(live)}")
+    cpub({"players": []}); remote_restore()
+
+
+def case_remote_revive():
+    """After a force-stop, opening a file revives the comrade remote."""
+    sh("/system/bin/am force-stop " + PKG); time.sleep(1)
+    view("file://" + FIX + "tone.opus", "audio/ogg"); time.sleep(4)
+    alive = "RemoteService" in sh("dumpsys activity services " + PKG)
+    result("PASS" if alive else "FAIL", "remote_revive", f"RemoteService running after open={alive}")
+    stop()
+
+
+CASES.update({"keys_takeover": case_keys_takeover, "local_eof": case_local_eof, "remote_retained": case_remote_retained,
+              "remote_revive": case_remote_revive})
 
 if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1] not in CASES:

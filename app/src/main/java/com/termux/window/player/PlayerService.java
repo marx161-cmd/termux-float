@@ -64,12 +64,20 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
     private String title = "Float player";
     private volatile String artist;
     private volatile double duration;
+    private volatile boolean eof, idle;          // file finished (keep-open) / nothing loaded
     private LocalSession session;            // main thread; exists while mpv does
     private Listener ui;
 
     static PlayerService get() { return instance; }
 
-    @Override public void onCreate() { super.onCreate(); instance = this; }
+    @Override public void onCreate() {
+        super.onCreate();
+        instance = this;
+        // the comrade remote must not depend on boot/update broadcasts alone: a shared-UID install or force-stop
+        // kills it with no restart (seen 2026-11-08); every player start revives it (no-op when it runs)
+        startService(new Intent(this, com.termux.window.remote.RemoteService.class)
+                .setAction(com.termux.window.remote.RemoteService.ACTION_REMOTE_ENSURE));
+    }
 
     @Override public IBinder onBind(Intent intent) { return null; }
 
@@ -142,9 +150,20 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         MpvBridge.observe("pause", MpvBridge.FORMAT_FLAG);
         MpvBridge.observe("duration", MpvBridge.FORMAT_DOUBLE);
         MpvBridge.observe("metadata/by-key/artist", MpvBridge.FORMAT_STRING);
+        MpvBridge.observe("eof-reached", MpvBridge.FORMAT_FLAG);
+        MpvBridge.observe("idle-active", MpvBridge.FORMAT_FLAG);
+        com.termux.window.MediaKeys.setLocalListener(new com.termux.window.MediaKeys.Listener() {
+            @Override public void onOwnerChanged(com.termux.window.MediaKeys.Owner o) {
+                if (session != null) session.setActive(o != com.termux.window.MediaKeys.Owner.COMRADE);
+            }
+            @Override public void onReassert() {
+                // after the comrade session's change has reached system_server
+                main.postDelayed(() -> { if (live() && session != null && !paused) session.bump(posMs()); }, 300);
+            }
+        });
         mpvReady = true;
         getSystemService(NotificationManager.class).cancel(ERR_ID);   // an earlier "mpv missing" notice is stale now
-        com.termux.window.remote.RemoteService.setLocalLoaded(true);
+
         session = new LocalSession(this, new LocalSession.Callbacks() {
             // media keys / card: ignored unless a live mpv exists (never resurrect a stopped player)
             @Override public void play() { if (live()) MpvBridge.setPropertyString("pause", "no"); }
@@ -152,6 +171,7 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
             @Override public void seekTo(long ms) { if (live()) MpvBridge.command(new String[]{"seek", String.valueOf(ms / 1000.0), "absolute+exact"}); }
             @Override public void stop() { if (live()) shutdown(); }
         });
+        session.setActive(com.termux.window.MediaKeys.owner() != com.termux.window.MediaKeys.Owner.COMRADE);
         return true;
     }
 
@@ -231,7 +251,8 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         tearingDown = true;
         main.removeCallbacksAndMessages(null);
         if (session != null) { session.release(); session = null; }
-        com.termux.window.remote.RemoteService.setLocalLoaded(false);
+        com.termux.window.MediaKeys.setLocalListener(null);
+        com.termux.window.MediaKeys.local(false, false);
         synchronized (this) { pendingHook = -1; }
         attachedSurface = null; surfaceAttached = false;
         try { unregisterReceiver(screenReceiver); } catch (IllegalArgumentException ignored) {}
@@ -260,7 +281,8 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
             mpvReady = false; tearingDown = true; queuedPlay = null;
             main.removeCallbacksAndMessages(null);
             if (session != null) { session.release(); session = null; }
-            com.termux.window.remote.RemoteService.setLocalLoaded(false);
+            com.termux.window.MediaKeys.setLocalListener(null);
+            com.termux.window.MediaKeys.local(false, false);
             try { unregisterReceiver(screenReceiver); } catch (IllegalArgumentException ignored) {}
             MpvBridge.setEventListener(null);
             Thread t = new Thread(() -> { MpvBridge.detachSurface(); MpvBridge.destroy(); Log.i(TAG, "mpv destroyed"); }, "mpv-destroy");
@@ -342,6 +364,8 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         else if ("media-title".equals(name) && value != null) { title = value; main.post(this::refresh); }
         else if ("duration".equals(name)) { duration = num(value); main.post(this::refresh); }
         else if ("metadata/by-key/artist".equals(name)) { artist = value; main.post(this::refresh); }
+        else if ("eof-reached".equals(name)) { eof = "yes".equals(value); main.post(this::refresh); }
+        else if ("idle-active".equals(name)) { idle = "yes".equals(value); main.post(this::refresh); }
     }
 
     /** First real video track's container size (vid=no means no current video track). Event thread. */
@@ -375,7 +399,9 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
     /** Main thread: push mpv state into the session; rebuild the notification only when something changed. */
     private void refresh() {
         if (!live() || session == null) return;
-        if (session.update(title, artist, (long) (duration * 1000), paused, posMs(), false))
+        boolean ended = eof || idle;
+        com.termux.window.MediaKeys.local(!ended, !ended && !paused);
+        if (session.update(title, artist, (long) (duration * 1000), paused, ended, posMs(), false))
             getSystemService(NotificationManager.class).notify(NOTIF_ID, notification());
     }
 

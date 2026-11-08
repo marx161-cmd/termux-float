@@ -42,7 +42,8 @@ import java.io.InputStream;
 public class RemoteService extends Service {
     static final String TAG = "FloatPlayer";
     private static final String A = "com.termux.window.action.";
-    public static final String ACTION_REMOTE_ON = A + "REMOTE_ON", ACTION_REMOTE_CMD = A + "REMOTE_CMD";
+    public static final String ACTION_REMOTE_ON = A + "REMOTE_ON", ACTION_REMOTE_CMD = A + "REMOTE_CMD",
+            ACTION_REMOTE_ENSURE = A + "REMOTE_ENSURE";      // start if not running; never reconfigures
     static final String DEFAULT_BROKER = "100.108.8.60", DEFAULT_PREFIX = "cybersyn";
     static final int DEFAULT_PORT = 1883;
     private static final String CHANNEL = "remote";
@@ -67,22 +68,15 @@ public class RemoteService extends Service {
     private MediaSession session;
     private RelayStatus.Snapshot shown;
     private Bitmap art;
-    private String artFor;
+    private String artFor, artFailed;
+    private long artFailedAt;
+    private boolean artBusy;
+    private volatile Process proc;
+    private final Runnable killArt = () -> { Process p = proc; if (p != null) { Log.w(TAG, "remote: art fetch timed out"); p.destroyForcibly(); } };
     private boolean foreground;
     private final Runnable staleCheck = () -> { Log.i(TAG, "remote: no status for 30 s -> card gone"); show(null); };
 
-    // Media keys (Review Focus 1): both sessions belong to UID 1000, so Android can't tell by "who plays audio" and
-    // routes keys to whichever went PLAYING last (seen 2026-11-08: comrade card stole the key from local playback).
-    // Rule: while a local file is loaded (playing or paused) the comrade session is inactive: its card and buttons
-    // still work through the token, but keys go to local. Local stopped -> comrade active again.
-    private static boolean localLoaded;
     private static RemoteService instance;
-
-    /** PlayerService, main thread: a local mpv exists (true) / is gone (false). */
-    public static void setLocalLoaded(boolean loaded) {
-        localLoaded = loaded;
-        if (instance != null && instance.session != null) instance.session.setActive(!loaded);
-    }
 
     @Override public IBinder onBind(Intent i) { return null; }
 
@@ -92,10 +86,15 @@ public class RemoteService extends Service {
         netThread.start();
         net = new Handler(netThread.getLooper());
         instance = this;
+        com.termux.window.MediaKeys.setComradeListener(o -> {
+            if (session == null) return;
+            session.setActive(o == com.termux.window.MediaKeys.Owner.COMRADE);
+        });
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent == null ? null : intent.getAction();
+        if (ACTION_REMOTE_ENSURE.equals(action) && generation > 0) return START_STICKY;
         if (ACTION_REMOTE_CMD.equals(action)) {
             String cmd = intent.getStringExtra("cmd");
             if (cmd != null) send(cmd);
@@ -118,11 +117,12 @@ public class RemoteService extends Service {
 
     @Override public void onDestroy() {
         if (instance == this) instance = null;
+        com.termux.window.MediaKeys.setComradeListener(null);
         generation++;
         main.removeCallbacksAndMessages(null);
         show(null);
         net.removeCallbacksAndMessages(null);
-        net.post(() -> { disconnect(); netThread.quitSafely(); });
+        net.post(() -> { disconnect(); conn = "off"; card = "none"; writeStatus(); netThread.quitSafely(); });
         super.onDestroy();
     }
 
@@ -145,7 +145,10 @@ public class RemoteService extends Service {
                 }
                 @Override public void messageArrived(String topic, MqttMessage m) {
                     RelayStatus.Snapshot s = RelayStatus.parse(new String(m.getPayload()));
-                    main.post(() -> { if (gen == generation) show(s); });
+                    boolean retained = m.isRetained();
+                    // the relay publishes retained and goes silent when comrade has no player: a retained message
+                    // can be hours old -> it may update an existing card but never create one (ghost card)
+                    main.post(() -> { if (gen == generation && !(retained && session == null && s != null)) show(s); });
                 }
                 @Override public void deliveryComplete(IMqttDeliveryToken t) {}
             });
@@ -201,6 +204,7 @@ public class RemoteService extends Service {
         main.removeCallbacks(staleCheck);
         String c = s == null ? "none" : (s.playing ? "playing" : "paused");
         if (!c.equals(card)) { card = c; net.post(this::writeStatus); }
+        com.termux.window.MediaKeys.comrade(s != null, s != null && s.playing);
         if (s == null) {
             shown = null;
             if (session != null) { session.setActive(false); session.release(); session = null; }
@@ -226,7 +230,7 @@ public class RemoteService extends Service {
                     else if (C_THUMB_DOWN.equals(a)) send("script:shader-music thumb-down");
                 }
             });
-            session.setActive(!localLoaded);
+            session.setActive(com.termux.window.MediaKeys.owner() == com.termux.window.MediaKeys.Owner.COMRADE);
         }
         MediaMetadata.Builder m = new MediaMetadata.Builder();
         if (s.title != null) m.putString(MediaMetadata.METADATA_KEY_TITLE, s.title);
@@ -289,23 +293,28 @@ public class RemoteService extends Service {
     /** Album art from comrade's relay cache over Termux's ssh (Float shares Termux's UID and keys). */
     private void fetchArt(String hash) {
         if (!hash.matches("[0-9a-f]{64}")) return;          // it goes into a remote command line
-        artFor = hash; art = null;
+        if (hash.equals(artFailed) && SystemClock.elapsedRealtime() - artFailedAt < 60_000) return;
+        if (artBusy) return;                                  // one fetch at a time; the next status retries
+        artFor = hash; art = null; artBusy = true;
         new Thread(() -> {
             Bitmap bmp = null;
             try {
-                ProcessBuilder pb = new ProcessBuilder(SSH, "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", COMRADE,
+                ProcessBuilder pb = new ProcessBuilder(SSH, "-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+                        "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2", COMRADE,
                         "head -c 2000000 ~/.cache/cybersyn/albumart/" + hash + ".jpg");
                 pb.environment().put("HOME", "/data/data/com.termux/files/home");
                 pb.environment().put("PREFIX", "/data/data/com.termux/files/usr");
                 pb.environment().put("LD_LIBRARY_PATH", "/data/data/com.termux/files/usr/lib");
                 pb.redirectError(new java.io.File("/dev/null"));
-                Process p = pb.start();
+                proc = pb.start();
+                Process p = proc;
+                main.postDelayed(killArt, 15_000);                // hard cap: a stalled transfer can't hang us
                 ByteArrayOutputStream bo = new ByteArrayOutputStream();
                 try (InputStream in = p.getInputStream()) {
                     byte[] buf = new byte[65536]; int n;
-                    while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+                    while ((n = in.read(buf)) > 0 && bo.size() < 2_000_000) bo.write(buf, 0, n);
                 }
-                p.waitFor();
+                p.waitFor(2, java.util.concurrent.TimeUnit.SECONDS);
                 byte[] data = bo.toByteArray();
                 BitmapFactory.Options o = new BitmapFactory.Options();
                 o.inJustDecodeBounds = true;
@@ -315,10 +324,16 @@ public class RemoteService extends Service {
                 bmp = BitmapFactory.decodeByteArray(data, 0, data.length, o);
             } catch (Exception e) {
                 Log.w(TAG, "remote: art fetch failed: " + e);
+            } finally {
+                Process p = proc; proc = null;
+                if (p != null) p.destroyForcibly();
             }
             Bitmap got = bmp;
             main.post(() -> {
-                if (!hash.equals(artFor) || got == null) return;    // track changed meanwhile, or failed
+                main.removeCallbacks(killArt);
+                artBusy = false;
+                if (got == null) { artFailed = hash; artFailedAt = SystemClock.elapsedRealtime(); if (hash.equals(artFor)) artFor = null; return; }
+                if (!hash.equals(artFor)) return;                   // track changed meanwhile
                 art = got;
                 Log.i(TAG, "remote: art " + hash.substring(0, 12) + " " + got.getWidth() + "x" + got.getHeight());
                 RelayStatus.Snapshot s = shown; shown = null;      // force a rebuild with the art
