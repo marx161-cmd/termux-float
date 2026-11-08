@@ -30,6 +30,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
     private double aspect;
     private PlayerControls controls;
     private float zoom = 1f, pinch = 1f, rot;    // gestures: zoom (left drag) x live pinch, live twist
+    private float laidOut = 1f;                  // size factor the surface is actually laid out at
     private android.widget.TextView hint;
 
     static void finishIfShown() { if (shown != null) shown.finish(); }
@@ -144,9 +145,10 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
         if (aspect <= 0 || W == 0 || H == 0) return;
         int w = W, h = (int) Math.round(W / aspect);
         if (h > H) { h = H; w = (int) Math.round(H * aspect); }
-        float f = isInPipCompat() ? 1f : zoom * pinch;
+        // the surface is only resized here (gesture end / config change); live gestures are a view transform:
+        // resizing on every finger move rebuilt mpv's output each time and stalled the decoder (ANR 2026-11-08)
+        float f = isInPipCompat() ? 1f : laidOut;
         w = Math.max(1, Math.round(w * f)); h = Math.max(1, Math.round(h * f));
-        surfaceView.setRotation(isInPipCompat() ? 0 : rot);
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) surfaceView.getLayoutParams();
         if (lp.width != w || lp.height != h) { lp.width = w; lp.height = h; surfaceView.setLayoutParams(lp); }
     }
@@ -194,7 +196,10 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
     @Override public void onPictureInPictureModeChanged(boolean inPip, Configuration c) {
         super.onPictureInPictureModeChanged(inPip, c);
         L("pip changed -> " + inPip);
-        if (inPip) { zoom = 1f; pinch = 1f; rot = 0; }
+        if (inPip) {
+            zoom = 1f; pinch = 1f; rot = 0; laidOut = 1f;
+            surfaceView.setScaleX(1); surfaceView.setScaleY(1); surfaceView.setRotation(0);
+        }
         controls.setInPip(inPip);
         layoutSurface();
     }
@@ -211,7 +216,16 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
             @Override public void scrubTo(double t, boolean exact) { PlayerService s = PlayerService.get(); if (s != null) s.scrubTo(t, exact); }
             @Override public double duration() { PlayerService s = PlayerService.get(); return s == null ? 0 : s.duration(); }
             @Override public float zoom() { return zoom; }
-            @Override public void setVideoScale(float z, float p, float r) { zoom = z; pinch = p; rot = r; layoutSurface(); }
+            @Override public void setVideoScale(float z, float p, float r) {
+                zoom = z; pinch = p; rot = r;
+                float v = zoom * pinch / laidOut;
+                surfaceView.setScaleX(v); surfaceView.setScaleY(v); surfaceView.setRotation(r);
+            }
+            @Override public void commitScale() {
+                laidOut = zoom * pinch;
+                surfaceView.setScaleX(1); surfaceView.setScaleY(1); surfaceView.setRotation(0);
+                layoutSurface();
+            }
             @Override public void enterPip() {
                 if (Build.VERSION.SDK_INT >= 26) L("pinch -> enterPiP " + enterPictureInPictureMode(pipParams()));
             }

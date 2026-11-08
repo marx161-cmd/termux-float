@@ -46,6 +46,9 @@ public final class MpvBridge {
     public static native int setPropertyString(String name, String value);
     public static native String getPropertyString(String name);
     public static native int command(String[] args);
+    /** UI thread: queue and return at once (never waits on a busy mpv core). */
+    public static native int commandAsync(String[] args);
+    public static native int setPropertyAsync(String name, String value);
     public static native int observe(String name, int format);
     public static native String errorString(int code);
     public static native int hookAdd(String name);
@@ -62,7 +65,7 @@ public final class MpvBridge {
     public static synchronized void switchVo(String vo) {
         if (vo.equals(configuredVo)) return;
         configuredVo = vo;
-        if (surfaceAttached) setPropertyString("vo", vo);
+        if (surfaceAttached) setPropertyAsync("vo", vo);         // called from the UI thread
         Log.i(TAG, "vo -> " + vo + (surfaceAttached ? " (live)" : ""));
     }
 

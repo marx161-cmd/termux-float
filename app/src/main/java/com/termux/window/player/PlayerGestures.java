@@ -22,6 +22,8 @@ final class PlayerGestures implements View.OnTouchListener {
         float zoom();
         /** Video size factor relative to "fit": zoom (>= 1, left drag) x pinch (live, can go below 1). */
         void setVideoScale(float zoom, float pinch, float rotationDeg);
+        /** Gesture over: apply the size for real (during the gesture it is only a view transform). */
+        void commitScale();
         void enterPip();
         void toggleOrientation();
         void hint(String text);              // null = hide
@@ -95,15 +97,15 @@ final class PlayerGestures implements View.OnTouchListener {
             case MotionEvent.ACTION_UP:
                 if (mode == PINCH) {
                     if (e.getActionMasked() == MotionEvent.ACTION_POINTER_UP && e.getPointerCount() > 2) return true;
-                    if (Math.abs(rot) > TURN_DEG) { h.setVideoScale(zoom0, 1f, 0); h.toggleOrientation(); }
+                    if (Math.abs(rot) > TURN_DEG) { h.setVideoScale(zoom0, 1f, 0); h.commitScale(); h.toggleOrientation(); }
                     else if (zoom0 * pinch < PIP_BELOW) h.enterPip();          // from the shrunk rect
-                    else h.setVideoScale(zoom0, 1f, 0);                          // spring back
+                    else { h.setVideoScale(zoom0, 1f, 0); h.commitScale(); }     // spring back
                     mode = -1;                                                   // ignore the last finger's up
                     return true;
                 }
                 if (e.getActionMasked() == MotionEvent.ACTION_POINTER_UP) return true;
                 if (mode == SCRUB) { h.scrubTo(scrubPos, true); h.hint(null); }
-                else if (mode == ZOOM) h.hint(null);
+                else if (mode == ZOOM) { h.hint(null); h.commitScale(); }
                 else if (mode == NONE && e.getEventTime() - downTime < 400) {
                     if (downX > W - 160 * density && downY < h.topRightZoneBottom()) h.togglePause();
                     else if (h.hasVideo()) h.toggleMenu();
@@ -111,7 +113,7 @@ final class PlayerGestures implements View.OnTouchListener {
                 mode = NONE;
                 return true;
             case MotionEvent.ACTION_CANCEL:
-                if (mode == PINCH) h.setVideoScale(zoom0, 1f, 0);
+                if (mode == PINCH || mode == ZOOM) { h.setVideoScale(mode == PINCH ? zoom0 : h.zoom(), 1f, 0); h.commitScale(); }
                 h.hint(null);
                 mode = NONE;
                 return true;

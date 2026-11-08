@@ -54,7 +54,7 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
             if (!mpvReady) return;
             if (Intent.ACTION_SCREEN_OFF.equals(i.getAction())) {
                 screenOff = true;
-                if (surfaceAttached) { MpvBridge.setPropertyString("vid", "no"); Log.i(TAG, "screen off -> audio"); }
+                if (surfaceAttached) { MpvBridge.setPropertyAsync("vid", "no"); Log.i(TAG, "screen off -> audio"); }
             } else if (Intent.ACTION_SCREEN_ON.equals(i.getAction())) {
                 screenOff = false;
                 if (surfaceAttached) { videoOn(); Log.i(TAG, "screen on -> video"); }
@@ -65,6 +65,7 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
     private volatile String artist;
     private volatile double duration;
     private volatile boolean eof, idle;          // file finished (keep-open) / nothing loaded
+    private volatile double timePos;             // observed: the UI never reads mpv synchronously (ANR 2026-11-08)
     // HDR auto-switch (user 2026-11-08: OK without mpv subtitles/OSD): PQ/HLG video -> mediacodec_embed = 10-bit
     // straight to the display; every new file starts on baseVo again
     private volatile String baseVo = DEFAULT_VO;
@@ -95,7 +96,7 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
             return START_NOT_STICKY;
         }
         if (ACTION_TOGGLE_PAUSE.equals(action) && mpvReady) {
-            MpvBridge.command(new String[]{"cycle", "pause"});
+            MpvBridge.commandAsync(new String[]{"cycle", "pause"});
             return START_NOT_STICKY;
         }
         if (ACTION_PLAY.equals(action) || ACTION_PROBE.equals(action)) {
@@ -162,6 +163,7 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         MpvBridge.observe("metadata/by-key/artist", MpvBridge.FORMAT_STRING);
         MpvBridge.observe("eof-reached", MpvBridge.FORMAT_FLAG);
         MpvBridge.observe("video-params/gamma", MpvBridge.FORMAT_STRING);
+        MpvBridge.observe("time-pos", MpvBridge.FORMAT_DOUBLE);
         MpvBridge.observe("idle-active", MpvBridge.FORMAT_FLAG);
         com.termux.window.MediaKeys.setLocalListener(new com.termux.window.MediaKeys.Listener() {
             @Override public void onOwnerChanged(com.termux.window.MediaKeys.Owner o) {
@@ -177,9 +179,9 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
 
         session = new LocalSession(this, new LocalSession.Callbacks() {
             // media keys / card: ignored unless a live mpv exists (never resurrect a stopped player)
-            @Override public void play() { if (live()) MpvBridge.setPropertyString("pause", "no"); }
-            @Override public void pause() { if (live()) MpvBridge.setPropertyString("pause", "yes"); }
-            @Override public void seekTo(long ms) { if (live()) MpvBridge.command(new String[]{"seek", String.valueOf(ms / 1000.0), "absolute+exact"}); }
+            @Override public void play() { if (live()) MpvBridge.setPropertyAsync("pause", "no"); }
+            @Override public void pause() { if (live()) MpvBridge.setPropertyAsync("pause", "yes"); }
+            @Override public void seekTo(long ms) { if (live()) MpvBridge.commandAsync(new String[]{"seek", String.valueOf(ms / 1000.0), "absolute+exact"}); }
             @Override public void stop() { if (live()) shutdown(); }
         });
         session.setActive(com.termux.window.MediaKeys.owner() != com.termux.window.MediaKeys.Owner.COMRADE);
@@ -191,8 +193,8 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
     private void play(String uri) {
         Log.i(TAG, "loadfile " + uri);
         screenForNextLoad = true;
-        MpvBridge.command(new String[]{"loadfile", uri, "replace"});
-        MpvBridge.setPropertyString("pause", "no");
+        MpvBridge.commandAsync(new String[]{"loadfile", uri, "replace"});
+        MpvBridge.setPropertyAsync("pause", "no");
     }
 
     private void showScreen() {
@@ -222,11 +224,23 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         releaseHook(-1, "surface ready");
     }
 
+    /**
+     * Change the vo with a clean decoder restart: video off -> vo -> video on (+ exact seek), queued in order. A bare
+     * vo change while the decoder was starting/seeking stalled the hardware decoder (HDR test 2026-11-08).
+     */
+    private void switchVoClean(String vo) {
+        if (vo.equals(MpvBridge.vo())) return;
+        if (!surfaceAttached || screenOff) { MpvBridge.setVo(vo); return; }   // applied at the next attach
+        MpvBridge.setPropertyAsync("vid", "no");
+        MpvBridge.switchVo(vo);
+        videoOn();
+    }
+
     /** Decoder on (GPU context present). Re-enabling video otherwise waits for the next keyframe (seconds of blank
      *  picture): an exact seek to the current position restarts at the previous keyframe and catches up at once. */
     private void videoOn() {
-        MpvBridge.setPropertyString("vid", "auto");
-        if (fileLoaded) MpvBridge.command(new String[]{"seek", "0", "relative+exact"});
+        MpvBridge.setPropertyAsync("vid", "auto");
+        if (fileLoaded) MpvBridge.commandAsync(new String[]{"seek", "0", "relative+exact"});
         Log.i(TAG, "video on");
     }
     void onSurfaceGone(Surface s) {
@@ -241,21 +255,21 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
     void onScreenShown() { Log.i(TAG, "screen shown"); }
 
     /** Append to mpv's playlist (browser: rest of folder, long-press). */
-    void enqueue(String path) { if (live()) MpvBridge.command(new String[]{"loadfile", path, "append"}); }
+    void enqueue(String path) { if (live()) MpvBridge.commandAsync(new String[]{"loadfile", path, "append"}); }
     boolean isLoaded() { return live() && !(eof || idle); }
 
     // ---- player-screen controls (main thread) ----
     boolean isPaused() { return paused; }
     String title() { return title; }
     double duration() { return duration; }
-    double position() { return live() ? num(MpvBridge.getPropertyString("time-pos")) : 0; }
-    void togglePause() { if (live()) MpvBridge.command(new String[]{"cycle", "pause"}); }
-    void seekRelative(double s) { if (live()) MpvBridge.command(new String[]{"seek", String.valueOf(s), "relative"}); }
+    double position() { return live() ? timePos : 0; }
+    void togglePause() { if (live()) MpvBridge.commandAsync(new String[]{"cycle", "pause"}); }
+    void seekRelative(double s) { if (live()) MpvBridge.commandAsync(new String[]{"seek", String.valueOf(s), "relative"}); }
     /** Scrub gesture: fast keyframe seeks while dragging, one exact seek on release. */
     void scrubTo(double s, boolean exact) {
-        if (live()) MpvBridge.command(new String[]{"seek", String.valueOf(s), exact ? "absolute+exact" : "absolute+keyframes"});
+        if (live()) MpvBridge.commandAsync(new String[]{"seek", String.valueOf(s), exact ? "absolute+exact" : "absolute+keyframes"});
     }
-    void seekAbsolute(double s) { if (live()) MpvBridge.command(new String[]{"seek", String.valueOf(s), "absolute"}); }
+    void seekAbsolute(double s) { if (live()) MpvBridge.commandAsync(new String[]{"seek", String.valueOf(s), "absolute"}); }
     void onScreenGone() { Log.i(TAG, "screen gone"); }
 
     /**
@@ -350,6 +364,7 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
                     return;
                 }
             }
+            // event thread, and it must be applied before the hook continues: synchronous on purpose
             if (aspect > 0 && !hasAudio && surfaceAttached && !screenOff) MpvBridge.setPropertyString("vid", "auto");
         } finally {
             if (!held) MpvBridge.hookContinue(id);
@@ -370,7 +385,7 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         if (id == MpvBridge.EVENT_FILE_LOADED) { fileLoaded = true; Log.i(TAG, "file-loaded"); readVideoTrack(); }
         else if (id == MpvBridge.EVENT_START_FILE) {
             fileLoaded = false; demuxW = demuxH = paramsAspect = 0; publishAspect();
-            if (!baseVo.equals(MpvBridge.vo())) main.post(() -> { if (live()) MpvBridge.switchVo(baseVo); });
+            if (!baseVo.equals(MpvBridge.vo())) main.post(() -> { if (live()) switchVoClean(baseVo); });
         }
         else if (id == MpvBridge.EVENT_END_FILE) Log.i(TAG, "end-file");
         else if (id == MpvBridge.EVENT_PLAYBACK_RESTART) main.post(() -> { if (live() && session != null) session.position(posMs()); });
@@ -381,6 +396,7 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
     }
 
     @Override public void onProperty(String name, String value) {
+        if ("time-pos".equals(name)) { timePos = num(value); return; }      // every frame: cache only
         if ("video-params/aspect".equals(name)) { paramsAspect = num(value); publishAspect(); }
         else if ("pause".equals(name)) { paused = "yes".equals(value); main.post(this::refresh); }
         else if ("media-title".equals(name) && value != null) { title = value; main.post(this::refresh); }
@@ -389,7 +405,7 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         else if ("eof-reached".equals(name)) { eof = "yes".equals(value); main.post(this::refresh); }
         else if ("idle-active".equals(name)) { idle = "yes".equals(value); main.post(this::refresh); }
         else if ("video-params/gamma".equals(name) && hdrAuto && ("pq".equals(value) || "hlg".equals(value)))
-            main.post(() -> { if (live()) { Log.i(TAG, "HDR (" + value + ") -> mediacodec_embed"); MpvBridge.switchVo("mediacodec_embed"); } });
+            main.post(() -> { if (live()) { Log.i(TAG, "HDR (" + value + ") -> mediacodec_embed"); switchVoClean("mediacodec_embed"); } });
     }
 
     /** First real video track's container size (vid=no means no current video track). Event thread. */
@@ -418,7 +434,7 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
 
     private boolean live() { return mpvReady && !tearingDown; }
 
-    private long posMs() { return (long) (num(MpvBridge.getPropertyString("time-pos")) * 1000); }
+    private long posMs() { return (long) (timePos * 1000); }
 
     /** Main thread: push mpv state into the session; rebuild the notification only when something changed. */
     private void refresh() {

@@ -36,7 +36,8 @@ static pthread_rwlock_t g_lock = PTHREAD_RWLOCK_INITIALIZER;
 #define SYMS(X) X(mpv_create) X(mpv_initialize) X(mpv_terminate_destroy) X(mpv_set_option_string) \
     X(mpv_set_option) X(mpv_command) X(mpv_set_property_string) X(mpv_set_property) \
     X(mpv_get_property_string) X(mpv_free) X(mpv_observe_property) X(mpv_wait_event) \
-    X(mpv_error_string) X(mpv_wakeup) X(mpv_hook_add) X(mpv_hook_continue)
+    X(mpv_error_string) X(mpv_wakeup) X(mpv_hook_add) X(mpv_hook_continue) \
+    X(mpv_command_async) X(mpv_set_property_async)
 #define DECL(n) static __typeof__(n) *p_##n;
 SYMS(DECL)
 
@@ -192,6 +193,35 @@ JNIEXPORT jstring JNICALL Java_com_termux_window_mpv_MpvBridge_getPropertyString
     (*env)->ReleaseStringUTFChars(env, n, cn);
     jstring r = jstr(env, v);
     if (v) p_mpv_free(v);
+    return r;
+}
+
+/* Async variants for the UI thread: they queue the request and return at once (mpv copies the arguments), so a
+ * busy mpv core (e.g. stuck in MediaCodec) can never freeze the UI. ANR 2026-11-08 (pinch + sync get_property). */
+JNIEXPORT jint JNICALL Java_com_termux_window_mpv_MpvBridge_setPropertyAsync(JNIEnv *env, jclass c, jstring n, jstring v) {
+    (void)c;
+    RD_OR(MPV_ERROR_UNINITIALIZED)
+    const char *cn = (*env)->GetStringUTFChars(env, n, NULL), *cv = (*env)->GetStringUTFChars(env, v, NULL);
+    int r = p_mpv_set_property_async(g_ctx, 0, cn, MPV_FORMAT_STRING, &cv);
+    (*env)->ReleaseStringUTFChars(env, n, cn); (*env)->ReleaseStringUTFChars(env, v, cv);
+    UNLOCK;
+    return r;
+}
+
+JNIEXPORT jint JNICALL Java_com_termux_window_mpv_MpvBridge_commandAsync(JNIEnv *env, jclass c, jobjectArray args) {
+    (void)c;
+    RD_OR(MPV_ERROR_UNINITIALIZED)
+    jsize n = (*env)->GetArrayLength(env, args);
+    if (n > 31) { UNLOCK; return MPV_ERROR_INVALID_PARAMETER; }
+    const char *a[32]; jstring js[32];
+    for (jsize i = 0; i < n; i++) {
+        js[i] = (*env)->GetObjectArrayElement(env, args, i);
+        a[i] = (*env)->GetStringUTFChars(env, js[i], NULL);
+    }
+    a[n] = NULL;
+    int r = p_mpv_command_async(g_ctx, 0, a);
+    for (jsize i = 0; i < n; i++) { (*env)->ReleaseStringUTFChars(env, js[i], a[i]); (*env)->DeleteLocalRef(env, js[i]); }
+    UNLOCK;
     return r;
 }
 
