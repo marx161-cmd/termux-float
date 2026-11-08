@@ -609,6 +609,82 @@ def case_notif_actions():
 CASES.update({"teardown_race": case_teardown_race, "ipc_quit": case_ipc_quit, "view_reject": case_view_reject,
               "hook_timeout_locked": case_hook_timeout_locked, "notif_actions": case_notif_actions})
 
+
+# ---------------- plan 3: MediaSession ----------------
+
+def session_block(tag=None):
+    """dumpsys media_session block(s) for our package; tag filters by session tag (e.g. 'comrade')."""
+    out = sh("dumpsys media_session")
+    res = []
+    parts = out.split("package=" + PKG)
+    for i in range(1, len(parts)):
+        head = parts[i - 1][-300:]
+        blk = parts[i][:1500]
+        res.append(head + "package=" + PKG + blk)
+    if tag is not None:
+        res = [b for b in res if (" " + tag + " ") in b or ("tag=" + tag) in b or (tag + "/") in b]
+    return res[0] if res else ""
+
+
+def local_session():
+    return session_block("Float")
+
+
+def play_tone():
+    sh("/system/bin/am force-stop " + PKG); time.sleep(1)
+    view("file://" + FIX + "tone.opus", "audio/ogg")
+    return wait_for(lambda: (prop("time-pos") or 0) > 1, 15)
+
+
+def case_session_state():
+    """MediaSession exists, is active and follows mpv's pause; title = media-title."""
+    play_tone()
+    b1 = wait_for(lambda: "state=PLAYING(3)" in local_session() and local_session(), 5) or local_session()
+    ipc("set_property", "pause", True)
+    b2 = wait_for(lambda: "state=PAUSED(2)" in local_session() and local_session(), 3) or local_session()
+    title = prop("media-title") or "?"
+    ok = "active=true" in b1 and "state=PLAYING(3)" in b1 and "state=PAUSED(2)" in b2 and title in b1
+    result("PASS" if ok else "FAIL", "session_state",
+           f"playing={'PLAYING(3)' in b1} active={'active=true' in b1} paused={'PAUSED(2)' in b2} title_in_meta={title in b1}")
+    stop()
+
+
+def case_session_keys():
+    """Media key play-pause reaches mpv through the session."""
+    play_tone(); time.sleep(1)
+    sh("cmd media_session dispatch play-pause"); time.sleep(1.5); p1 = prop("pause")
+    sh("cmd media_session dispatch play-pause"); time.sleep(1.5); p2 = prop("pause")
+    result("PASS" if p1 is True and p2 is False else "FAIL", "session_keys", f"after key1 pause={p1}, key2 pause={p2}")
+    stop()
+
+
+def case_session_seek():
+    """Seek is offered (ACTION_SEEK_TO=256) and the duration metadata matches mpv."""
+    play_tone(); time.sleep(1)
+    b = local_session()
+    import re
+    m = re.search(r"actions=(\d+)", b)
+    acts = int(m.group(1)) if m else 0
+    # dumpsys prints only the metadata key count: tone.opus has title + duration (no artist) = 2
+    d = re.search(r"metadata: size=(\d+)", b)
+    size = int(d.group(1)) if d else -1
+    ok = acts & 256 and size == 2 and (prop("duration") or 0) > 0
+    result("PASS" if ok else "FAIL", "session_seek", f"actions={acts} seek={bool(acts & 256)} metadata keys={size} (want 2: title+duration)")
+    stop()
+
+
+def case_session_no_resurrect():
+    """After STOP, a media key must not start the player again."""
+    play_tone(); stop(); time.sleep(1)
+    sh("cmd media_session dispatch play"); time.sleep(2)
+    alive = service_running() or os.path.exists(IPC) and prop("pid") is not None
+    result("FAIL" if alive else "PASS", "session_no_resurrect", f"service/mpv alive after key={alive}")
+    stop()
+
+
+CASES.update({"session_state": case_session_state, "session_keys": case_session_keys,
+              "session_seek": case_session_seek, "session_no_resurrect": case_session_no_resurrect})
+
 if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1] not in CASES:
         print("usage: float-player-test.py <" + "|".join(CASES) + "> [args]"); sys.exit(2)

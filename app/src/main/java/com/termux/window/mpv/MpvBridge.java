@@ -16,7 +16,7 @@ public final class MpvBridge {
     public static final int FORMAT_STRING = 1, FORMAT_FLAG = 3, FORMAT_DOUBLE = 5;
     // mpv_event_id values the app cares about
     public static final int EVENT_SHUTDOWN = 1, EVENT_START_FILE = 6, EVENT_END_FILE = 7,
-            EVENT_FILE_LOADED = 8, EVENT_VIDEO_RECONFIG = 17, EVENT_PROPERTY_CHANGE = 22, EVENT_HOOK = 25;
+            EVENT_FILE_LOADED = 8, EVENT_VIDEO_RECONFIG = 17, EVENT_PLAYBACK_RESTART = 21, EVENT_PROPERTY_CHANGE = 22, EVENT_HOOK = 25;
 
     public interface EventListener {
         void onEvent(int id);

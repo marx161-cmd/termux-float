@@ -62,6 +62,9 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         }
     };
     private String title = "Float player";
+    private volatile String artist;
+    private volatile double duration;
+    private LocalSession session;            // main thread; exists while mpv does
     private Listener ui;
 
     static PlayerService get() { return instance; }
@@ -137,7 +140,16 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         opt("vid", "no");
         MpvBridge.observe("media-title", MpvBridge.FORMAT_STRING);
         MpvBridge.observe("pause", MpvBridge.FORMAT_FLAG);
+        MpvBridge.observe("duration", MpvBridge.FORMAT_DOUBLE);
+        MpvBridge.observe("metadata/by-key/artist", MpvBridge.FORMAT_STRING);
         mpvReady = true;
+        session = new LocalSession(this, new LocalSession.Callbacks() {
+            // media keys / card: ignored unless a live mpv exists (never resurrect a stopped player)
+            @Override public void play() { if (live()) MpvBridge.setPropertyString("pause", "no"); }
+            @Override public void pause() { if (live()) MpvBridge.setPropertyString("pause", "yes"); }
+            @Override public void seekTo(long ms) { if (live()) MpvBridge.command(new String[]{"seek", String.valueOf(ms / 1000.0), "absolute+exact"}); }
+            @Override public void stop() { if (live()) shutdown(); }
+        });
         return true;
     }
 
@@ -204,6 +216,7 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         mpvReady = false;
         tearingDown = true;
         main.removeCallbacksAndMessages(null);
+        if (session != null) { session.release(); session = null; }
         synchronized (this) { pendingHook = -1; }
         attachedSurface = null; surfaceAttached = false;
         try { unregisterReceiver(screenReceiver); } catch (IllegalArgumentException ignored) {}
@@ -264,6 +277,7 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         if (id == MpvBridge.EVENT_FILE_LOADED) { fileLoaded = true; Log.i(TAG, "file-loaded"); readVideoTrack(); }
         else if (id == MpvBridge.EVENT_START_FILE) { fileLoaded = false; demuxW = demuxH = paramsAspect = 0; publishAspect(); }
         else if (id == MpvBridge.EVENT_END_FILE) Log.i(TAG, "end-file");
+        else if (id == MpvBridge.EVENT_PLAYBACK_RESTART) main.post(() -> { if (live() && session != null) session.position(posMs()); });
         else if (id == MpvBridge.EVENT_SHUTDOWN && mpvReady) {   // mpv quit by itself (e.g. "quit" over IPC)
             Log.i(TAG, "mpv quit -> stopping service");
             main.post(this::shutdown);
@@ -272,14 +286,10 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
 
     @Override public void onProperty(String name, String value) {
         if ("video-params/aspect".equals(name)) { paramsAspect = num(value); publishAspect(); }
-        else if ("pause".equals(name)) {
-            paused = "yes".equals(value);
-            main.post(() -> { if (mpvReady) getSystemService(NotificationManager.class).notify(NOTIF_ID, notification()); });
-        }
-        else if ("media-title".equals(name) && value != null) {
-            title = value;
-            main.post(() -> { if (mpvReady) getSystemService(NotificationManager.class).notify(NOTIF_ID, notification()); });
-        }
+        else if ("pause".equals(name)) { paused = "yes".equals(value); main.post(this::refresh); }
+        else if ("media-title".equals(name) && value != null) { title = value; main.post(this::refresh); }
+        else if ("duration".equals(name)) { duration = num(value); main.post(this::refresh); }
+        else if ("metadata/by-key/artist".equals(name)) { artist = value; main.post(this::refresh); }
     }
 
     /** First real video track's container size (vid=no means no current video track). Event thread. */
@@ -306,6 +316,17 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         main.post(() -> { if (ui != null) ui.onVideoAspect(a); });
     }
 
+    private boolean live() { return mpvReady && !tearingDown; }
+
+    private long posMs() { return (long) (num(MpvBridge.getPropertyString("time-pos")) * 1000); }
+
+    /** Main thread: push mpv state into the session; rebuild the notification only when something changed. */
+    private void refresh() {
+        if (!live() || session == null) return;
+        if (session.update(title, artist, (long) (duration * 1000), paused, posMs(), false))
+            getSystemService(NotificationManager.class).notify(NOTIF_ID, notification());
+    }
+
     private static double num(String v) {
         try { return v == null ? 0 : Double.parseDouble(v); } catch (NumberFormatException e) { return 0; }
     }
@@ -330,7 +351,6 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         }
         PendingIntent show = PendingIntent.getService(this, 0, new Intent(this, PlayerService.class).setAction(ACTION_SHOW),
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        // Interim controls until the MediaSession (build step 5): music has no player screen yet.
         PendingIntent toggle = PendingIntent.getService(this, 1, new Intent(this, PlayerService.class).setAction(ACTION_TOGGLE_PAUSE),
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         PendingIntent stop = PendingIntent.getService(this, 2, new Intent(this, PlayerService.class).setAction(ACTION_STOP),
@@ -339,7 +359,10 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
                 paused ? android.R.drawable.ic_media_play : android.R.drawable.ic_media_pause), paused ? "Play" : "Pause", toggle).build());
         b.addAction(new Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(this,
                 android.R.drawable.ic_menu_close_clear_cancel), "Stop", stop).build());
-        return b.setSmallIcon(R.drawable.ic_foreground).setContentTitle(title).setOngoing(true).setContentIntent(show).build();
+        Notification.MediaStyle style = new Notification.MediaStyle().setShowActionsInCompactView(0, 1);
+        if (session != null) style.setMediaSession(session.token());
+        return b.setSmallIcon(R.drawable.ic_foreground).setContentTitle(title).setContentText(artist)
+                .setOngoing(true).setContentIntent(show).setStyle(style).setVisibility(Notification.VISIBILITY_PUBLIC).build();
     }
 
     private static void opt(String k, String v) {
