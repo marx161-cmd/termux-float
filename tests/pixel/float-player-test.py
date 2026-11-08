@@ -685,6 +685,204 @@ def case_session_no_resurrect():
 CASES.update({"session_state": case_session_state, "session_keys": case_session_keys,
               "session_seek": case_session_seek, "session_no_resurrect": case_session_no_resurrect})
 
+
+# ---------------- plan 3: hardening ----------------
+
+def notif_text():
+    n = sh("dumpsys notification --noredact")
+    return n
+
+
+def case_old_libmpv():
+    """A loadable lib that isn't a usable libmpv -> user-visible notification, service gone, no crash."""
+    sh("/system/bin/am force-stop " + PKG); time.sleep(1); sh("logcat -c")
+    service("PROBE", uri="file://" + FIX + "h264_1080p.mp4", libpath="/system/lib64/libc.so")
+    time.sleep(4)
+    shown = "Termux mpv" in notif_text()
+    crash = PKG in sh("logcat -d -b crash", timeout=10)
+    ok = shown and not crash and not service_running()
+    result("PASS" if ok else "FAIL", "old_libmpv", f"notification={shown} crash={crash} service={service_running()}")
+
+
+def case_missing_notice():
+    """Missing libmpv -> the same visible notification."""
+    sh("/system/bin/am force-stop " + PKG); time.sleep(1)
+    service("PROBE", uri="file://" + FIX + "h264_1080p.mp4", libpath="/nonexistent/libmpv.so")
+    time.sleep(4)
+    shown = "Termux mpv" in notif_text()
+    result("PASS" if shown else "FAIL", "missing_notice", f"notification shown={shown}")
+
+
+def app_pid():
+    return sh("pidof " + PKG, root=True).strip().split(" ")[0]
+
+
+def fd_count(pid):
+    if not pid:
+        return -1
+    out = sh(f"ls /proc/{pid}/fd", root=True)
+    return -1 if "No such file" in out else len(out.split())
+
+
+def case_fd_leak():
+    """content:// opens whose PLAY never reaches mpv (queued during teardown, replaced) must not leak fds.
+    Measured while playing (the process exits after a plain STOP)."""
+    sh("/system/bin/am force-stop " + PKG); time.sleep(1)
+    uri = "content://media/external/video/media/" + media_uri("h264_1080p.mp4")
+    view(uri); wait_for(lambda: (prop("time-pos") or 0) > 2, 15); time.sleep(2)
+    pid = app_pid(); base = fd_count(pid)
+    service("STOP")
+    for _ in range(20):
+        view(uri)
+    wait_for(lambda: (prop("time-pos") or 0) > 2, 20); time.sleep(2)
+    after = fd_count(app_pid()) if app_pid() == pid else -1
+    ok = base > 0 and after > 0 and after - base <= 3
+    result("PASS" if ok else "FAIL", "fd_leak", f"fds while playing: before={base} after storm={after} (same pid={app_pid() == pid})")
+    stop()
+
+
+def case_service_killed():
+    """Service stopped from outside (am stopservice ~ system kill path): onDestroy cleans up mpv + receiver."""
+    sh("/system/bin/am force-stop " + PKG); time.sleep(1); sh("logcat -c")
+    view("file://" + FIX + "tone.opus", "audio/ogg"); wait_for(lambda: (prop("time-pos") or 0) > 1, 15)
+    sh("am stopservice -n " + SVC); time.sleep(3)
+    log = sh("logcat -d -v brief", timeout=20)
+    leaked = "IntentReceiverLeaked" in log or "has leaked IntentReceiver" in log
+    mpv_alive = prop("time-pos") is not None
+    ok = not leaked and not mpv_alive
+    result("PASS" if ok else "FAIL", "service_killed", f"receiver leaked={leaked} mpv still answering={mpv_alive}")
+    stop()
+
+
+CASES.update({"old_libmpv": case_old_libmpv, "missing_notice": case_missing_notice, "fd_leak": case_fd_leak,
+              "service_killed": case_service_killed})
+
+
+# ---------------- plan 3: comrade remote ----------------
+RSVC = PKG + "/.remote.RemoteService"
+TP = "cybersyn/test"                       # test topic prefix: the real relay never publishes here
+COMRADE = "comrade@100.108.8.60"
+ART = "0015d121229e2eefac1588a5fe47f3980995403a398a221d686d14ad207d6b63"   # an art file cached on comrade
+
+
+def remote(action, **extras):
+    ex = " ".join(f"--es {k} {json.dumps(str(v))}" for k, v in extras.items())
+    return sh(f"am startservice -n {RSVC} -a {ACT}{action} {ex}")
+
+
+def cpub(msg, topic=TP + "/comrade/media/status"):
+    sh(f"ssh -o BatchMode=yes {COMRADE} mosquitto_pub -h 127.0.0.1 -t {topic} -m {json.dumps(json.dumps(msg) if not isinstance(msg, str) else msg)}")
+
+
+def fake(title="FloatTest", playing=True, **kw):
+    p = {"name": "test", "title": title, "artist": "Tester", "is_playing": playing, "position_ms": 1000,
+         "length_ms": 200000, "can_seek": True, "can_play": True, "can_pause": True, "can_go_next": True,
+         "can_go_previous": True}
+    p.update(kw)
+    return {"players": [p], "active": "test"}
+
+
+def remote_session():
+    return session_block("comrade")
+
+
+def remote_test_mode(**extras):
+    remote("REMOTE_ON", prefix=TP, **extras); time.sleep(3)
+
+
+def remote_restore():
+    remote("REMOTE_ON")                    # back to the real topics
+
+
+def case_remote_card():
+    """Fake comrade status -> a 'comrade' session, PLAYING, with the title; pause status -> PAUSED."""
+    remote_test_mode()
+    cpub(fake())
+    b1 = wait_for(lambda: "state=PLAYING(3)" in remote_session() and remote_session(), 8) or remote_session()
+    cpub(fake(playing=False))
+    b2 = wait_for(lambda: "state=PAUSED(2)" in remote_session() and remote_session(), 6) or remote_session()
+    ok = "FloatTest" in b1 and "PLAYING(3)" in b1 and "PAUSED(2)" in b2
+    result("PASS" if ok else "FAIL", "remote_card", f"title={'FloatTest' in b1} playing={'PLAYING(3)' in b1} paused={'PAUSED(2)' in b2}")
+    cpub({"players": []}); remote_restore()
+
+
+def case_remote_action():
+    """A session command reaches comrade's action topic."""
+    remote_test_mode()
+    cpub(fake()); wait_for(lambda: "FloatTest" in remote_session(), 8)
+    sub = subprocess.Popen(f"ssh -o BatchMode=yes {COMRADE} timeout 10 mosquitto_sub -h 127.0.0.1 -C 1 -t {TP}/comrade/action",
+                           shell=True, stdout=subprocess.PIPE, text=True)
+    time.sleep(2.5)
+    remote("REMOTE_CMD", cmd="mpris.pause")
+    out = (sub.communicate(timeout=15)[0] or "").strip()
+    result("PASS" if out == "mpris.pause" else "FAIL", "remote_action", f"comrade received {out!r}")
+    cpub({"players": []}); remote_restore()
+
+
+def case_remote_gone():
+    """Empty player list -> card gone at once; silence for 30 s -> card gone too."""
+    remote_test_mode()
+    cpub(fake()); wait_for(lambda: "FloatTest" in remote_session(), 8)
+    cpub({"players": []})
+    gone1 = wait_for(lambda: remote_session() == "", 5)
+    cpub(fake()); wait_for(lambda: "FloatTest" in remote_session(), 8)
+    gone2 = wait_for(lambda: remote_session() == "", 40, step=2)
+    result("PASS" if gone1 and gone2 else "FAIL", "remote_gone", f"empty list -> gone={bool(gone1)}, 30 s silence -> gone={bool(gone2)}")
+    remote_restore()
+
+
+def case_remote_offline():
+    """Unreachable broker: no crash, connect attempts back off (<= 7 in 40 s)."""
+    sh("logcat -c")
+    remote_test_mode(port="1")
+    time.sleep(40)
+    log = logcat()
+    tries = log.count("remote: connecting")
+    crash = PKG in sh("logcat -d -b crash", timeout=10)
+    alive = "RemoteService" in sh("dumpsys activity services " + PKG)
+    ok = 1 <= tries <= 7 and not crash and alive
+    result("PASS" if ok else "FAIL", "remote_offline", f"connect attempts in 40 s={tries} crash={crash} service alive={alive}")
+    remote_restore()
+
+
+def case_remote_vs_local():
+    """Local playback + comrade status ticks: local never paused; the media key goes to local (started last)."""
+    remote_test_mode()
+    cpub(fake()); wait_for(lambda: "FloatTest" in remote_session(), 8)
+    play_tone(); time.sleep(1)
+    paused_by_tick = False
+    for _ in range(8):
+        cpub(fake()); time.sleep(1)
+        if prop("pause") is True: paused_by_tick = True
+    sub = subprocess.Popen(f"ssh -o BatchMode=yes {COMRADE} timeout 8 mosquitto_sub -h 127.0.0.1 -C 1 -t {TP}/comrade/action",
+                           shell=True, stdout=subprocess.PIPE, text=True)
+    time.sleep(2.5)
+    sh("cmd media_session dispatch play-pause"); time.sleep(1.5)
+    local_paused = prop("pause") is True
+    sent = (sub.communicate(timeout=15)[0] or "").strip()
+    ok = not paused_by_tick and local_paused and sent == ""
+    result("PASS" if ok else "FAIL", "remote_vs_local", f"ticks paused local={paused_by_tick}, key paused local={local_paused}, key sent to comrade={sent!r}")
+    stop(); cpub({"players": []}); remote_restore()
+
+
+def case_remote_art():
+    """album_art_hash -> art fetched from comrade (ssh) and set on the session (metadata gets a 3rd+ key)."""
+    sh("logcat -c")
+    remote_test_mode()
+    cpub(fake(album_art_hash=ART, album_art_ready=True))
+    ok = wait_for(lambda: "remote: art " + ART[:12] in logcat(), 15)
+    b = remote_session()
+    import re
+    m = re.search(r"metadata: size=(\d+)", b)
+    size = int(m.group(1)) if m else -1
+    # title, artist, duration, art = 4
+    result("PASS" if ok and size >= 4 else "FAIL", "remote_art", f"art logged={bool(ok)} metadata keys={size} (want >= 4)")
+    cpub({"players": []}); remote_restore()
+
+
+CASES.update({"remote_card": case_remote_card, "remote_action": case_remote_action, "remote_gone": case_remote_gone,
+              "remote_offline": case_remote_offline, "remote_vs_local": case_remote_vs_local, "remote_art": case_remote_art})
+
 if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1] not in CASES:
         print("usage: float-player-test.py <" + "|".join(CASES) + "> [args]"); sys.exit(2)

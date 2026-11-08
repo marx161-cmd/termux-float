@@ -30,7 +30,7 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
     // defaults from scope.md 2026-11-07 (Task 1 probe): zero-copy into GL; HDR auto-switch pending user OK
     static final String DEFAULT_VO = "gpu", DEFAULT_HWDEC = "mediacodec";
     private static final String CHANNEL = "player";
-    private static final int NOTIF_ID = 1;
+    private static final int NOTIF_ID = 1, ERR_ID = 2;
 
     /** UI callbacks (main thread). */
     interface Listener { void onVideoAspect(double aspect); }
@@ -111,8 +111,8 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
     private boolean ensureMpv(Intent i) {
         if (mpvReady) return true;
         String lib = orDefault(i.getStringExtra("libpath"), MpvBridge.DEFAULT_LIB);
-        if (!MpvBridge.load(lib)) { Log.e(TAG, "libmpv not loadable: " + MpvBridge.lastError()); return false; }
-        if (!MpvBridge.create()) { Log.e(TAG, "mpv_create failed"); return false; }
+        if (!MpvBridge.load(lib)) { Log.e(TAG, "libmpv not loadable: " + MpvBridge.lastError()); errorNotice(MpvBridge.lastError()); return false; }
+        if (!MpvBridge.create()) { Log.e(TAG, "mpv_create failed"); errorNotice("mpv_create failed"); return false; }
         MpvBridge.setVo(orDefault(i.getStringExtra("vo"), DEFAULT_VO));
         opt("vo", "null");                 // the real vo is set when a surface attaches
         opt("hwdec", orDefault(i.getStringExtra("hwdec"), DEFAULT_HWDEC));
@@ -125,7 +125,7 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         opt("keep-open", "yes");
         opt("ao", "aaudio,opensles");
         int r = MpvBridge.initialize();
-        if (r < 0) { Log.e(TAG, "mpv_initialize: " + MpvBridge.errorString(r)); return false; }
+        if (r < 0) { Log.e(TAG, "mpv_initialize: " + MpvBridge.errorString(r)); errorNotice("mpv_initialize: " + MpvBridge.errorString(r)); return false; }
         MpvBridge.setEventListener(this);
         MpvBridge.hookAdd("on_preloaded");   // tracks known, streams not yet selected
         android.content.IntentFilter f = new android.content.IntentFilter(Intent.ACTION_SCREEN_OFF);
@@ -143,6 +143,7 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         MpvBridge.observe("duration", MpvBridge.FORMAT_DOUBLE);
         MpvBridge.observe("metadata/by-key/artist", MpvBridge.FORMAT_STRING);
         mpvReady = true;
+        getSystemService(NotificationManager.class).cancel(ERR_ID);   // an earlier "mpv missing" notice is stale now
         session = new LocalSession(this, new LocalSession.Callbacks() {
             // media keys / card: ignored unless a live mpv exists (never resurrect a stopped player)
             @Override public void play() { if (live()) MpvBridge.setPropertyString("pause", "no"); }
@@ -234,7 +235,39 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         }, "mpv-shutdown").start();
     }
 
-    @Override public void onDestroy() { if (instance == this) instance = null; super.onDestroy(); }
+    /**
+     * Destroyed without our STOP (system kill path, `am stopservice`): mpv and the receiver must not outlive the
+     * service. Same teardown as shutdown(), but waited for here (bounded: 2 s) since nothing runs after us.
+     */
+    @Override public void onDestroy() {
+        if (mpvReady) {
+            Log.i(TAG, "destroyed while playing -> teardown");
+            PlayerActivity.finishIfShown();
+            mpvReady = false; tearingDown = true; queuedPlay = null;
+            main.removeCallbacksAndMessages(null);
+            if (session != null) { session.release(); session = null; }
+            try { unregisterReceiver(screenReceiver); } catch (IllegalArgumentException ignored) {}
+            MpvBridge.setEventListener(null);
+            Thread t = new Thread(() -> { MpvBridge.detachSurface(); MpvBridge.destroy(); Log.i(TAG, "mpv destroyed"); }, "mpv-destroy");
+            t.start();
+            try { t.join(2000); } catch (InterruptedException ignored) {}
+        }
+        if (instance == this) instance = null;
+        super.onDestroy();
+    }
+
+    /** Visible "can't play" notice (missing / incompatible Termux mpv); tap-free, dismissable. */
+    private void errorNotice(String why) {
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        Notification.Builder b;
+        if (Build.VERSION.SDK_INT >= 26) {
+            nm.createNotificationChannel(new NotificationChannel("errors", "Player errors", NotificationManager.IMPORTANCE_DEFAULT));
+            b = new Notification.Builder(this, "errors");
+        } else b = new Notification.Builder(this);
+        nm.notify(ERR_ID, b.setSmallIcon(R.drawable.ic_foreground).setContentTitle("Termux mpv missing or incompatible")
+                .setContentText("Run: pkg install mpv  (" + why + ")")
+                .setStyle(new Notification.BigTextStyle().bigText("Run in Termux: pkg install mpv\n" + why)).build());
+    }
 
     /**
      * on_preloaded (event thread): with vid=no a file WITHOUT audio would end at once ("No video or audio streams

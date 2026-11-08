@@ -71,6 +71,12 @@ JNIEXPORT jboolean JNICALL Java_com_termux_window_mpv_MpvBridge_load(JNIEnv *env
 #define LOOK(n) p_##n = dlsym(lib, #n); if (!p_##n) { snprintf(g_err, sizeof g_err, "dlsym %s missing", #n); \
         dlclose(lib); (*env)->ReleaseStringUTFChars(env, jpath, path); return JNI_FALSE; }
     SYMS(LOOK)
+    /* client API 2.x = the mpv this bridge was written against (hooks, wakeup); older/newer major = refuse */
+    unsigned long (*api)(void) = dlsym(lib, "mpv_client_api_version");
+    if (!api || (api() >> 16) != 2) {
+        snprintf(g_err, sizeof g_err, "libmpv client API %lu.%lu, need 2.x", api ? api() >> 16 : 0, api ? api() & 0xffff : 0);
+        dlclose(lib); (*env)->ReleaseStringUTFChars(env, jpath, path); return JNI_FALSE;
+    }
     /* MediaCodec with a Surface (zero-copy) needs libavcodec to know the JavaVM. */
     char av[1024];
     snprintf(av, sizeof av, "%s", path);
