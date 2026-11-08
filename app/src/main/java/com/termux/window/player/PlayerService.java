@@ -143,6 +143,12 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         opt("idle", "yes");
         opt("keep-open", "yes");
         opt("ao", "aaudio,opensles");
+        // mpv's own text (OSD, subtitles) in the player's font, Storopia (scope 2026-11-08)
+        String fd = com.termux.window.skin.Skin.fontDir();
+        if (fd != null) {
+            opt("osd-fonts-dir", fd); opt("sub-fonts-dir", fd);
+            opt("osd-font", "Storopia"); opt("sub-font", "Storopia");
+        }
         int r = MpvBridge.initialize();
         if (r < 0) { Log.e(TAG, "mpv_initialize: " + MpvBridge.errorString(r)); errorNotice("mpv_initialize: " + MpvBridge.errorString(r)); return false; }
         MpvBridge.setEventListener(this);

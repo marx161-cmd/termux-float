@@ -60,11 +60,12 @@ public class BrowseActivity extends Activity {
         favs = new Favorites(this);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(0xD9000000);              // see-through, dark enough to read
+        root.setBackgroundColor(0xB3000000);              // see-through, dark enough to read (cyberpunk skin)
         root.setPadding(0, dp(40), 0, dp(16));
 
         LinearLayout tabs = new LinearLayout(this);
         tabs.setPadding(dp(8), 0, dp(4), 0);
+        tabs.setBackground(new com.termux.window.skin.CutPanel(getResources().getDisplayMetrics().density));
         tabs.setGravity(Gravity.CENTER_VERTICAL);
         String[] names = {"Videos", "Music", "★ Favorites"};
         tabViews = new TextView[names.length];
@@ -72,6 +73,7 @@ public class BrowseActivity extends Activity {
             TextView t = new TextView(this);
             t.setText(names[i]);
             t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+            t.setTypeface(com.termux.window.skin.Skin.font());
             t.setPadding(dp(12), dp(12), dp(12), dp(12));
             t.setBackground(ripple(false));
             final int idx = i;
@@ -85,10 +87,13 @@ public class BrowseActivity extends Activity {
         ImageButton close = iconButton(R.drawable.ic_close, "Close", v -> finish());
         close.setId(R.id.browse_close);
         tabs.addView(close);
-        root.addView(tabs);
+        LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tl.setMargins(dp(12), 0, dp(12), dp(8));
+        root.addView(tabs, tl);
 
         path = new TextView(this);
-        path.setTextColor(0x99FFFFFF);
+        path.setTextColor(0x9966FFE8);
+        path.setTypeface(com.termux.window.skin.Skin.font());
         path.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         path.setPadding(dp(20), 0, dp(20), dp(8));
         path.setSingleLine(true);
@@ -102,7 +107,15 @@ public class BrowseActivity extends Activity {
         list.setAdapter(adapter);
         list.setOnItemClickListener((p, v, pos, id) -> open(items.get(pos)));
         list.setOnItemLongClickListener((p, v, pos, id) -> { enqueue(items.get(pos)); return true; });
-        root.addView(list, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        // list + a napping neko in the empty corner (Termux pet sheet)
+        android.widget.FrameLayout listBox = new android.widget.FrameLayout(this);
+        listBox.addView(list, new android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        com.termux.window.skin.NekoView neko = new com.termux.window.skin.NekoView(this, "neko", 40);
+        neko.setMode(com.termux.window.skin.NekoView.Mode.SLEEP);
+        android.widget.FrameLayout.LayoutParams nl = new android.widget.FrameLayout.LayoutParams(dp(40), dp(40), Gravity.BOTTOM | Gravity.END);
+        nl.setMargins(0, 0, dp(20), dp(8));
+        if (neko.available()) listBox.addView(neko, nl);
+        root.addView(listBox, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         setContentView(root);
 
         String start = getIntent().getStringExtra("dir");      // tests / shortcuts
@@ -121,7 +134,7 @@ public class BrowseActivity extends Activity {
         dir = d;
         for (int i = 0; i < tabViews.length; i++) {
             boolean on = i == tab;
-            tabViews[i].setTextColor(on ? PlayerControls.TEAL : 0xB3FFFFFF);
+            tabViews[i].setTextColor(on ? PlayerControls.TEAL : 0xB3FF0062);
             tabViews[i].setTypeface(null, on ? Typeface.BOLD : Typeface.NORMAL);
         }
         items.clear();
@@ -239,7 +252,8 @@ public class BrowseActivity extends Activity {
             setMinimumHeight(dp(56));
             icon.setImageTintList(ColorStateList.valueOf(PlayerControls.TEAL));
             addView(icon, new LayoutParams(dp(24), dp(24)));
-            name.setTextColor(Color.WHITE);
+            name.setTextColor(0xFFE6FFFB);
+            name.setTypeface(com.termux.window.skin.Skin.font());
             name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
             name.setMaxLines(2);
             name.setEllipsize(TextUtils.TruncateAt.MIDDLE);

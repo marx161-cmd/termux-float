@@ -40,7 +40,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
         super.onCreate(b);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         root = new FrameLayout(this);
-        root.setBackgroundColor(0);                  // see-through: the app/wallpaper beneath shows
+        root.setBackgroundColor(0x99000000);         // see-through + dim (music); cleared once a video aspect is known
         surfaceView = new SurfaceView(this);
         surfaceView.getHolder().addCallback(this);
         surfaceView.setVisibility(View.GONE);        // shown once the video's aspect is known
@@ -54,7 +54,8 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
         });
         root.addView(controls.root, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         hint = new android.widget.TextView(this);
-        hint.setTextColor(0xFFFFFFFF);
+        hint.setTextColor(com.termux.window.skin.CutPanel.TEAL);
+        hint.setTypeface(com.termux.window.skin.Skin.font());
         hint.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 22);
         hint.setShadowLayer(8, 0, 0, 0xCC000000);
         hint.setVisibility(View.GONE);
@@ -134,6 +135,8 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
     @Override public void onVideoAspect(double a) {
         aspect = a;
         controls.setVideo(a > 0);
+        // music: see-through with a dark dim (like Termux over the wallpaper); video: letterbox fully see-through
+        root.setBackgroundColor(a > 0 ? 0 : 0x99000000);
         surfaceView.setVisibility(a > 0 ? View.VISIBLE : View.GONE);
         layoutSurface();
         updatePipParams();
@@ -237,7 +240,10 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback, 
             }
             @Override public void hint(String t) {
                 if (t == null) hint.setVisibility(View.GONE);
-                else { hint.setText(t); hint.setVisibility(View.VISIBLE); }
+                else {
+                    if (hint.getVisibility() != View.VISIBLE) controls.burst(180);   // scrub/zoom starts: glitch
+                    hint.setText(t); hint.setVisibility(View.VISIBLE);
+                }
             }
             @Override public int topRightZoneBottom() {
                 int top = 0;

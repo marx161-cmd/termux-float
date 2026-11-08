@@ -47,36 +47,47 @@ final class PlayerControls {
         LinearLayout t = new LinearLayout(c);
         t.setOrientation(LinearLayout.HORIZONTAL);
         t.setGravity(Gravity.CENTER_VERTICAL);
-        t.setBackgroundResource(R.drawable.scrim_top);
+        float density = c.getResources().getDisplayMetrics().density;
+        t.setBackground(new com.termux.window.skin.CutPanel(density));
         int pad = dp(c, 16);
-        t.setPadding(pad, dp(c, 40), dp(c, 4), dp(c, 24));
+        t.setPadding(pad, dp(c, 4), dp(c, 4), dp(c, 4));
         title = new TextView(c);
-        title.setTextColor(Color.WHITE);
+        title.setTypeface(com.termux.window.skin.Skin.font());
+        title.setTextColor(TEAL);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         title.setSingleLine(true);
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         t.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        t.addView(button(c, R.drawable.ic_folder_open, "Browse", 48, v -> host.onBrowse()));
-        t.getChildAt(1).setId(R.id.ctl_browse);
-        t.addView(button(c, R.drawable.ic_close, "Close", 48, v -> host.onClose()));
-        t.getChildAt(2).setId(R.id.ctl_close);
+        // play/pause top right = where the invisible tap zone is when the menu is hidden (user's gesture design)
+        playPause = button(c, R.drawable.ic_pause, "Pause", 56, v -> {
+            PlayerService ps = PlayerService.get();
+            if (ps != null) ps.togglePause();
+            h.postDelayed(PlayerControls.this::update, 150);
+            poke();
+        });
+        playPause.setId(R.id.ctl_playpause);
+        t.addView(playPause);
         t.setId(R.id.ctl_top);
         top = t;
-        root.addView(t, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
+        FrameLayout.LayoutParams tl = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP);
+        tl.setMargins(dp(c, 12), dp(c, 48), dp(c, 12), 0);       // below the status bar
+        root.addView(t, tl);
 
         LinearLayout b = new LinearLayout(c);
         b.setOrientation(LinearLayout.VERTICAL);
-        b.setBackgroundResource(R.drawable.scrim_bottom);
-        b.setPadding(pad, dp(c, 48), pad, dp(c, 32));
+        b.setBackground(new com.termux.window.skin.CutPanel(density));
+        b.setPadding(pad, dp(c, 4), pad, dp(c, 8));
         seek = new SeekBar(c);
         seek.setContentDescription("Seek");
         seek.setId(R.id.ctl_seek);
         seek.setMax(1000);
         seek.setProgressTintList(ColorStateList.valueOf(TEAL));
-        seek.setThumbTintList(ColorStateList.valueOf(TEAL));
-        seek.setProgressBackgroundTintList(ColorStateList.valueOf(0x66FFFFFF));
+        seek.setThumbTintList(ColorStateList.valueOf(com.termux.window.skin.CutPanel.RED));   // red playhead
+        seek.setProgressBackgroundTintList(ColorStateList.valueOf(0x5566FFE8));
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar s, int p, boolean user) { if (user) showTime(p / 1000.0 * dur()); }
+            @Override public void onProgressChanged(SeekBar s, int p, boolean user) {
+                if (user) { showTime(p / 1000.0 * dur()); placeNeko(p, p >= lastNekoProgress ? com.termux.window.skin.NekoView.Mode.RUN_R : com.termux.window.skin.NekoView.Mode.RUN_L); }
+            }
             @Override public void onStartTrackingTouch(SeekBar s) { dragging = true; h.removeCallbacks(hide); }
             @Override public void onStopTrackingTouch(SeekBar s) {
                 dragging = false;
@@ -85,30 +96,61 @@ final class PlayerControls {
                 poke();
             }
         });
-        b.addView(seek, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        // track: the neko walks above the seek bar at the playhead (Termux pet sheet)
+        FrameLayout track = new FrameLayout(c);
+        neko = new com.termux.window.skin.NekoView(c, "neko", 36);
+        track.addView(neko, new FrameLayout.LayoutParams(dp(c, 36), dp(c, 36), Gravity.TOP | Gravity.START));
+        FrameLayout.LayoutParams sl = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP);
+        sl.topMargin = neko.available() ? dp(c, 30) : 0;
+        track.addView(seek, sl);
+        if (!neko.available()) neko.setVisibility(View.GONE);
+        b.addView(track, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         time = new TextView(c);
-        time.setTextColor(0xCCFFFFFF);
+        time.setTypeface(com.termux.window.skin.Skin.font());
+        time.setTextColor(0xCC66FFE8);
         time.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         time.setPadding(dp(c, 16), 0, 0, dp(c, 8));
         b.addView(time);
         LinearLayout row = new LinearLayout(c);
-        row.setGravity(Gravity.CENTER);
-        playPause = button(c, R.drawable.ic_pause, "Pause", 72, v -> {
-            PlayerService ps = PlayerService.get();
-            if (ps != null) ps.togglePause();
-            h.postDelayed(PlayerControls.this::update, 150);
-            poke();
-        });
-        playPause.setId(R.id.ctl_playpause);
-        row.addView(playPause);
-        pip = button(c, R.drawable.ic_pip, "Picture in picture", 56, v -> host.onPip());
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        ImageButton browse = button(c, R.drawable.ic_folder_open, "Browse", 52, v -> host.onBrowse());
+        browse.setId(R.id.ctl_browse);
+        row.addView(browse);
+        pip = button(c, R.drawable.ic_pip, "Picture in picture", 52, v -> host.onPip());
         pip.setId(R.id.ctl_pip);
         row.addView(pip);
+        View gap = new View(c);
+        row.addView(gap, new LinearLayout.LayoutParams(0, 1, 1));
+        ImageButton close = button(c, R.drawable.ic_close, "Close", 52, v -> host.onClose());
+        close.setId(R.id.ctl_close);
+        close.setImageTintList(ColorStateList.valueOf(com.termux.window.skin.CutPanel.RED));
+        row.addView(close);
         b.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         b.setId(R.id.ctl_bottom);
         bottom = b;
-        root.addView(b, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
+        FrameLayout.LayoutParams bl = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
+        bl.setMargins(dp(c, 12), 0, dp(c, 12), dp(c, 28));
+        root.addView(b, bl);
+        topFx = new com.termux.window.fx.PanelFx(t, "player-top");
+        bottomFx = new com.termux.window.fx.PanelFx(b, "player-bottom");
     }
+
+    private final com.termux.window.skin.NekoView neko;
+    private final com.termux.window.fx.PanelFx topFx, bottomFx;
+    private int lastNekoProgress = -1;
+
+    /** Neko over the playhead; mode by what the playhead does. */
+    private void placeNeko(int progress, com.termux.window.skin.NekoView.Mode m) {
+        if (neko.getVisibility() != View.VISIBLE) return;
+        View track = (View) neko.getParent();
+        float x = (track.getWidth() - neko.getWidth()) * (progress / 1000f);
+        if (Math.abs(neko.getTranslationX() - x) > 1) neko.setTranslationX(x);
+        neko.setMode(m);
+        lastNekoProgress = progress;
+    }
+
+    /** Glitch burst on both panels (menu opened, scrub). */
+    void burst(long ms) { topFx.trigger(ms); bottomFx.trigger(ms); }
 
     /** Video (tap to toggle, auto-hide) or music (always shown, no PiP button). */
     void setVideo(boolean v) {
@@ -122,13 +164,14 @@ final class PlayerControls {
     /** Tap on the screen (video): toggle. */
     void toggle() { if (!video) return; if (shown) setShown(false); else { setShown(true); poke(); } }
 
-    void start() { if (!running) { running = true; h.post(tick); } poke(); }
-    void stop() { running = false; h.removeCallbacks(tick); h.removeCallbacks(hide); }
+    void start() { if (!running) { running = true; h.post(tick); } topFx.attach(); bottomFx.attach(); poke(); }
+    void stop() { running = false; h.removeCallbacks(tick); h.removeCallbacks(hide); topFx.detach(); bottomFx.detach(); }
 
     /** In PiP the system draws its own controls. */
     void setInPip(boolean inPip) { root.setVisibility(inPip ? View.GONE : View.VISIBLE); }
 
     private void setShown(boolean s) {
+        if (s && !shown) h.post(() -> burst(220));               // the menu "glitches in"
         shown = s;
         int v = s ? View.VISIBLE : View.GONE;
         top.setVisibility(v); bottom.setVisibility(v);
@@ -164,6 +207,10 @@ final class PlayerControls {
             int pr = d > 0 ? (int) Math.round(p / d * 1000) : 0;
             if (pr != seek.getProgress()) seek.setProgress(pr);
             showTime(p);
+            // asleep when paused; a few steps when the playhead moved; else sitting
+            placeNeko(pr, paused ? com.termux.window.skin.NekoView.Mode.SLEEP
+                    : pr != lastNekoProgress && lastNekoProgress >= 0 ? com.termux.window.skin.NekoView.Mode.RUN_R
+                    : com.termux.window.skin.NekoView.Mode.SIT);
         }
         if (paused) h.removeCallbacks(hide);
         else if (video && shown && !h.hasCallbacks(hide) && !dragging) h.postDelayed(hide, HIDE_MS);
@@ -184,7 +231,7 @@ final class PlayerControls {
         ImageButton b = new ImageButton(c);
         b.setImageResource(icon);
         b.setContentDescription(desc);
-        b.setImageTintList(ColorStateList.valueOf(Color.WHITE));
+        b.setImageTintList(ColorStateList.valueOf(TEAL));
         TypedArray a = c.obtainStyledAttributes(new int[]{android.R.attr.selectableItemBackgroundBorderless});
         b.setBackground(a.getDrawable(0));
         a.recycle();

@@ -246,3 +246,13 @@ User rejected the VLC-style gesture set (double-tap jumps, volume/brightness dra
 - Volume/brightness = system as usual. Right half vertical drag: free for later. Music screen: taps only.
 - Back gesture is only on the right edge, half height (user) -> no edge exclusion needed.
 Multi-touch (pinch/twist) can't be injected by `input` -> those are checked live by the user.
+
+## 2026-11-08 — cyberpunk skin (user)
+Teal/red skin from the approved stack pieces: cut-corner panels with a thin red border (extra-keys / SpectreBoard look),
+teal icons, red playhead/close; Storopia (the user's font, read from the system font dirs) for all player text and mpv's
+OSD/subtitles; music screen = see-through + dark dim (like Termux over the wallpaper). Beat glitch on the menu panels =
+Termux's extrakeys burst, file `~/shaders/player/menu.agsl` (hot-reload; repo copy shaders/player/), also fired when the
+menu opens and when a scrub/zoom starts. Neko (Termux pet sheet `~/.termux/pets/neko_*`) on the seek bar (sleeps when
+paused, runs with the playhead/scrub) and napping in the browser. Layout change: play/pause moved to the top right of the
+menu (= where the invisible tap zone is), browser/PiP/close to the bottom panel. Also fixed the beat clocks in Termux,
+SpectreBoard, shaderfx and ShaderEditor: they took the comrade card (now Float's) for local music.
