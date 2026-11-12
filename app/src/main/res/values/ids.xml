@@ -3,6 +3,7 @@
 <resources>
     <item name="ctl_top" type="id" />
     <item name="ctl_bottom" type="id" />
+    <item name="ctl_tab" type="id" />
     <item name="ctl_close" type="id" />
     <item name="ctl_back10" type="id" />
     <item name="ctl_playpause" type="id" />

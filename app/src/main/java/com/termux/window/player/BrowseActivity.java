@@ -107,15 +107,8 @@ public class BrowseActivity extends Activity {
         list.setAdapter(adapter);
         list.setOnItemClickListener((p, v, pos, id) -> open(items.get(pos)));
         list.setOnItemLongClickListener((p, v, pos, id) -> { enqueue(items.get(pos)); return true; });
-        // list + a napping neko in the empty corner (Termux pet sheet)
-        android.widget.FrameLayout listBox = new android.widget.FrameLayout(this);
-        listBox.addView(list, new android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        com.termux.window.skin.NekoView neko = new com.termux.window.skin.NekoView(this, "neko", 40);
-        neko.setMode(com.termux.window.skin.NekoView.Mode.SLEEP);
-        android.widget.FrameLayout.LayoutParams nl = new android.widget.FrameLayout.LayoutParams(dp(40), dp(40), Gravity.BOTTOM | Gravity.END);
-        nl.setMargins(0, 0, dp(20), dp(8));
-        if (neko.available()) listBox.addView(neko, nl);
-        root.addView(listBox, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        // (no neko here any more: one unified neko lives in shaderfx since 2026-11-11)
+        root.addView(list, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         setContentView(root);
 
         String start = getIntent().getStringExtra("dir");      // tests / shortcuts

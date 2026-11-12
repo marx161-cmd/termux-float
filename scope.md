@@ -256,3 +256,96 @@ menu opens and when a scrub/zoom starts. Neko (Termux pet sheet `~/.termux/pets/
 paused, runs with the playhead/scrub) and napping in the browser. Layout change: play/pause moved to the top right of the
 menu (= where the invisible tap zone is), browser/PiP/close to the bottom panel. Also fixed the beat clocks in Termux,
 SpectreBoard, shaderfx and ShaderEditor: they took the comrade card (now Float's) for local music.
+
+## 2026-11-12 — video docked at the top + slidable; controls decoupled into their own overlay (user)
+User: "the video spawns mid screen with unnecessary dead space everywhere, can we have it dock at the top for
+fullscreen if it doesn't fill, allowing me to slide up down, and put the controls in a separate overlay?"
+- **Dock:** a video that doesn't fill the screen height sits at the top (top edge = status bar bottom), not centred.
+  Taller than the screen (zoomed) = centred as before. Landscape usually fills the height = unchanged.
+- **Slide:** vertical drag on the RIGHT half (the slot left "free for later" on 2026-11-08) moves the video up/down,
+  clamped to the screen; position remembered (prefs) for the next video. Left half vertical = zoom, unchanged.
+- **Controls = separate overlay windows** (`TYPE_APPLICATION_OVERLAY`, owned by `PlayerService`, one window per panel,
+  not focusable, touches outside the panels go to the video), no longer views inside `PlayerActivity`. Shown while the
+  player is resumed full-size; removed on PiP / leaving / browser. Fallback if the overlay is refused: panels go back
+  inside the activity (old behaviour). Needs `SYSTEM_ALERT_WINDOW` (appop allow on the Pixel).
+- Same day, also fixed: crash `setPictureInPictureParams: Can't find activity` — PiP swiped away left the service
+  pointing at the dead activity (onStop ran while still "in PiP"); `clearUi(this)` in onStop + onDestroy, params
+  update guarded. Ships together with this (user: "wait for decouple").
+
+## 2026-11-12 (later) — controls = pull-out SHELF at the upper-left edge, pinned in portrait (user)
+User: the overlay alone "isn't really solving the space issue ... give the controls a dedicated place, like a shelf
+left upper screen edge?" -> picked the **pull-out tab** layout, then: "couldn't it be there permanently?"
+- Replaces the top/bottom panels (this supersedes the panel part of the entry above; still its own overlay window).
+- **Tab** peeks from the left edge below the status bar; tap = toggle, swipe right = out, left = in. **Shelf**
+  (236 dp): title, play/pause, browser, PiP, close, seek bar + neko, time. Tap on the video still toggles it.
+- **Portrait = pinned:** the shelf stays out, no auto-hide, and the video docks BELOW the shelf (slide offset counts
+  from there), so nothing covers the picture. Folding it in by hand doesn't move the video (no jumping).
+  **Landscape** (video fills the height) = slides back after 3 s while playing. Music: always out.
+- Top-right invisible play/pause zone unchanged.
+
+## 2026-11-12 (later still) — NOT pinned (user correction)
+User: "it shouldn't be out permanently, then it's not a pull-out tab. I meant, can it be there basically before I
+open the player?" -> pinning reverted: the shelf auto-hides again (3 s while a video plays), the video docks under the
+status bar. "Permanently" was about the TAB being available outside the player screen — scope of that being confirmed.
+
+## 2026-11-12 (final) — the TAB is permanent, the shelf is a pull-out (user)
+User: "when I pull it out, it's just supposed not to go away if I close the music so I can use it to start playing music".
+- The tab is its own overlay window put up by the always-running `RemoteService` (boot / app update): there before
+  the player opens, stays after playback is closed. Over every app (not over the lock screen).
+- Shelf auto-hides 3 s after the last touch; stays out on the music screen, while scrubbing, and while the player
+  screen shows a paused video. Tick + beat glitch only while it is out.
+- Nothing loaded: title "Nothing playing", play/pause + seek disabled, browser button = start something.
+- PiP button: in the player = shrink into PiP; elsewhere = bring the player screen up. Close: in the player = close the
+  screen (audio continues, as before); elsewhere = stop playback (the tab stays).
+- Overlay refused (no SYSTEM_ALERT_WINDOW appop) -> the shelf only exists inside the player screen.
+
+## 2026-11-12 (night) — first live test round: hang fix, shelf buttons, invisible tab, neko out (user)
+- **Hang** (user test): one accidental swipe (CORRECTION: user was pulling the VIDEO down = slide, read as a scrub; not the tab) = scrub = ~100 keyframe seeks in
+  2 s; MediaCodec wedged on the final exact seek (dequeueOutputBuffer never returns, codec looper spinning), then
+  `surfaceDestroyed` called a synchronous mpv set_property on the MAIN thread -> app frozen. Fixes: surface
+  attach/detach on one ordered worker (`mpv-surface`), main waits max 500 ms; MpvBridge main-thread accessors lock-free;
+  scrub throttle = one keyframe seek in flight (next after playback-restart); a horizontal swipe starting within 32 dp
+  of the left edge opens the shelf instead of scrubbing. Codec wedge itself = codec-side; if it recurs, next step is a
+  watchdog that restarts the player (to discuss).
+- **Neko removed** from the shelf and the browser (one unified neko in shaderfx since 2026-11-11).
+- **Stashed tab invisible:** 14 dp edge strip takes the touch, nothing drawn; the handle fades in only while out.
+- **Shelf buttons (user: "next/previous and loudness and all that stuff"):** prev (restart if > 3 s in), play/pause,
+  next, loop (off -> playlist -> this file), shuffle; seek + time; volume slider = system media volume (follows the
+  hardware keys); browser, PiP, close. Shelf 268 dp.
+- Correction (user): the accidental scrub came from pulling the VIDEO down. Fix: a drag is a scrub only when clearly
+  sideways (|dx| > 2|dy|); everything else is vertical (left = zoom, right = slide). The left-edge-swipe-opens-shelf
+  rule (built on the wrong guess) stays unless the user says otherwise.
+- Tab hard to hit (user: "barely get it to pop out"): touch strip 24x120 dp (invisible), swipe acts on the first move past slop instead of on lift.
+- Black bars: user's example (Hozier - Work Song, 1920x1080 with 1920x800 picture) has them BAKED into the file ->
+  user: "that's a different thing and fine". No auto-crop.
+- Stashed strip stole home-screen taps (user): strip 12x160 dp, and while stashed only a swipe right opens it (no tap).
+  An overlay can't pass a tap through, so taps on that 12 dp still don't reach the app below.
+- REVERTED the 12x160 / swipe-only strip (user: "pls revert that") -> back to 24x120 dp, tap or swipe opens.
+- Real report (clarified): with a video up, the see-through rest of the full-screen player window still took all
+  touches -> tapping a dock app on the home screen (visible below the top-docked video) toggled the shelf instead.
+  Fix: player window FLAG_NOT_TOUCH_MODAL + touchable region = the video rect (hidden
+  OnComputeInternalInsetsListener via reflection, platform-signed app); outside it touches reach the app behind.
+  Music screen / PiP: whole window as before. Tapping an app behind the video = the player leaves -> PiP relaunch.
+- Measured live (user asked "could the fullscreen thing not work the way we set it up?"): YES - (1) the player
+  window's touchable region was still the whole screen, (2) Android 15+ ActivityRecordInputSink under the activity was
+  TOUCHABLE over the whole screen (swallows pass-through touches regardless). Fix: Activity.setAllowPassThroughOnTouchOutside(true)
+  (reflection, API 35) + requestLayout on aspect change so the region is recomputed; region logged ("touch region ...").
+
+## 2026-11-12 (late) — video becomes a Guake-style OVERLAY window, no more activity/PiP for video (user)
+User: "it doesn't stay full screen, can't we have it act like the guake termux" -> "I mean that it stays where it is
+and lets me use my phone without it popping out of fullscreen mode the second I do anything, bc if it doesn't let me
+use my phone the whole thing with having it where it doesn't take up space is kinda useless".
+- Video = a SurfaceView in its own TYPE_APPLICATION_OVERLAY window owned by PlayerService (no PlayerActivity, no
+  native PiP, no PiP relaunch tricks): docked under the status bar, full width, height = video; stays on top while the
+  phone is used below; touches outside it go to the apps (overlay = no input sink). Not over the lock screen.
+- Gestures kept: tap = shelf, top-right = play/pause, sideways = scrub, left vertical = zoom, right vertical = slide
+  (moves the window), twist = landscape/portrait (overlay screenOrientation). Pinch-in now = hide the video (audio
+  keeps playing) instead of PiP.
+- Shelf: PiP button -> "video" show/hide toggle; close = stop playback. Music = shelf only (no dim screen).
+- PiP question left open by the user ("wait"); this replaces PiP for now. Old PlayerActivity stays in the code unused
+  until this is approved.
+- CORRECTION same evening (user: "no one said anything about changing pip"): native PiP STAYS exactly as before.
+  Pinch-in / PiP button = native PiP (the old PlayerActivity, launched straight into PiP from the overlay's rect,
+  docked by the stash patch); expanding the PiP = back to the top overlay; dismissing it = audio only. Only the
+  full-size video moved into the overlay. Shelf: PiP button = PiP (video hidden -> brings the video back), close =
+  hide video (audio continues) when the video is up, else stop - same meaning as before.

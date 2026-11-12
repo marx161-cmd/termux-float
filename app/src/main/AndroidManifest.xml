@@ -11,6 +11,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- player controls = own overlay windows (2026-11-12); appop allowed on the Pixel -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <application
         android:allowBackup="true"
@@ -72,6 +74,11 @@
             </intent-filter>
         </activity>
         <!-- comrade remote: MQTT status -> "comrade" media card; started at boot and on first app start -->
+        <!-- camera-cutout swipe right (shaderfx in SystemUI); STATUS_BAR_SERVICE = only SystemUI may send -->
+        <receiver android:name=".player.CutoutReceiver" android:exported="true"
+            android:permission="android.permission.STATUS_BAR_SERVICE">
+            <intent-filter><action android:name="com.termux.window.action.CUTOUT_VIDEO" /></intent-filter>
+        </receiver>
         <service android:name=".remote.RemoteService" android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
         <receiver android:name=".remote.BootReceiver" android:exported="true">

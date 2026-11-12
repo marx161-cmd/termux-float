@@ -3,13 +3,15 @@ package com.termux.window.player;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.content.res.TypedArray;
-import android.graphics.Color;
+import android.graphics.PixelFormat;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.LinearLayout;
@@ -17,77 +19,153 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 
 import com.termux.window.R;
+import com.termux.window.skin.CutPanel;
 
 /**
- * Player-screen controls, plain Material for now (user 2026-11-08: "wire in Google's Material stack", optics later).
- * Title + close on top, seek bar + transport row at the bottom, scrims only behind them; the middle stays
- * see-through. Video: tap toggles, auto-hide after 3 s while playing. Music: always shown.
- * Main thread only; reads mpv through PlayerService.
+ * Player controls = a pull-out SHELF at the upper-left screen edge (user 2026-11-12, replaces the top/bottom panels
+ * that covered the video). Closed: only a small tab peeks from the left edge. Tap/swipe the tab (or tap the video) =
+ * the shelf slides out: title, prev/play-pause/next, loop, shuffle, seek bar, time, volume, browser, PiP, close
+ * (no neko: one unified neko lives in shaderfx since 2026-11-11). The stashed tab is invisible (thin edge strip that
+ * takes the touch); the handle shows only while the shelf is out. Slides back after 3 s idle
+ * (not on the music screen, not while the player shows a paused video).
+ * PERMANENT and decoupled from the player: one shared instance in its OWN overlay window (TYPE_APPLICATION_OVERLAY),
+ * put up by the always-running RemoteService (boot), so the tab is there before the player opens and stays after the
+ * music is closed — the browser button starts something. The player screen only binds itself for PiP/close routing.
+ * Overlay refused -> the shelf goes inside the player screen while it is up. Main thread only.
  */
 final class PlayerControls {
     static final int TEAL = 0xFF66FFE8;
-    private static final long HIDE_MS = 3000, TICK_MS = 1000;
+    private static final long HIDE_MS = 3000, TICK_MS = 1000, SLIDE_MS = 180;
+    private static final int TOP_Y = 48, SHELF_W = 268, TAB_W = 24, TAB_H = 120;   // dp
 
-    interface Host { void onClose(); void onPip(); void onBrowse(); }
+    /** The player screen while it is resumed full-size. */
+    interface Host { void onClose(); void onPip(); }
 
-    final FrameLayout root;
-    private final View top, bottom;
+    private static PlayerControls shared;
+    static PlayerControls get(Context any) {
+        if (shared == null)
+            shared = new PlayerControls(new android.view.ContextThemeWrapper(any.getApplicationContext(),
+                    android.R.style.Theme_DeviceDefault));
+        return shared;
+    }
+
+    private final WindowManager wm;
+    private final LinearLayout win;                  // window content: [shelf][tab]
+    private final LinearLayout shelf;
+    private final TextView tab;
     private final TextView title, time;
     private final SeekBar seek;
-    private final ImageButton playPause, pip;
+    private final ImageButton playPause, pip, loop, shuffle;
+    private final SeekBar volume;
+    private final android.media.AudioManager audio;
+    private int loopMode;                            // 0 off, 1 playlist, 2 this file (reset per player start)
+    private boolean shuffled;
+    private final com.termux.window.fx.PanelFx fx;
     private final Handler h = new Handler(Looper.getMainLooper());
-    private boolean video, dragging, shown = true, running;
+    private Object owner;                            // the player screen bound to us (null = none up)
+    private FrameLayout fallbackParent;              // non-null = inside the player screen, not an overlay
+    private boolean overlaid;
+    private Host host;
+    private boolean musicScreen;                     // shelf stays out on the music screen
+    private boolean video, dragging, shown, running;
     private Boolean lastPaused;
     private final Runnable hide = () -> setShown(false);
     private final Runnable tick = new Runnable() { @Override public void run() { update(); if (running) h.postDelayed(this, TICK_MS); } };
 
-    PlayerControls(Context c, Host host) {
-        root = new FrameLayout(c);
-
-        LinearLayout t = new LinearLayout(c);
-        t.setOrientation(LinearLayout.HORIZONTAL);
-        t.setGravity(Gravity.CENTER_VERTICAL);
+    private PlayerControls(Context c) {
+        wm = c.getSystemService(WindowManager.class);
         float density = c.getResources().getDisplayMetrics().density;
-        t.setBackground(new com.termux.window.skin.CutPanel(density));
-        int pad = dp(c, 16);
-        t.setPadding(pad, dp(c, 4), dp(c, 4), dp(c, 4));
+
+        win = new LinearLayout(c);
+        win.setOrientation(LinearLayout.HORIZONTAL);
+        win.setGravity(Gravity.TOP);
+
+        // ---- shelf ----
+        shelf = new LinearLayout(c);
+        shelf.setOrientation(LinearLayout.VERTICAL);
+        shelf.setBackground(new CutPanel(density));
+        shelf.setPadding(dp(c, 12), dp(c, 8), dp(c, 12), dp(c, 8));
+        shelf.setId(R.id.ctl_bottom);
+        shelf.setVisibility(View.GONE);
+
         title = new TextView(c);
         title.setTypeface(com.termux.window.skin.Skin.font());
         title.setTextColor(TEAL);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         title.setSingleLine(true);
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        t.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        // play/pause top right = where the invisible tap zone is when the menu is hidden (user's gesture design)
-        playPause = button(c, R.drawable.ic_pause, "Pause", 56, v -> {
+        title.setId(R.id.ctl_top);
+        shelf.addView(title, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout row = new LinearLayout(c);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout tr = new LinearLayout(c);                     // transport row
+        tr.setGravity(Gravity.CENTER_VERTICAL);
+        ImageButton prev = button(c, R.drawable.ic_skip_previous, "Previous", 44, v -> { PlayerService ps = PlayerService.get(); if (ps != null) ps.prev(); poke(); });
+        prev.setId(R.id.ctl_back10);
+        ImageButton next = button(c, R.drawable.ic_skip_next, "Next", 44, v -> { PlayerService ps = PlayerService.get(); if (ps != null) ps.next(); poke(); });
+        next.setId(R.id.ctl_fwd10);
+        loop = button(c, R.drawable.ic_repeat, "Loop off", 44, v -> {
+            loopMode = (loopMode + 1) % 3;                        // off -> playlist -> this file -> off
+            PlayerService ps = PlayerService.get(); if (ps != null) ps.setLoop(loopMode);
+            showLoop(); poke();
+        });
+        shuffle = button(c, R.drawable.ic_shuffle, "Shuffle off", 44, v -> {
+            shuffled = !shuffled;
+            PlayerService ps = PlayerService.get(); if (ps != null) ps.setShuffle(shuffled);
+            showShuffle(); poke();
+        });
+        playPause = button(c, R.drawable.ic_pause, "Pause", 44, v -> {
             PlayerService ps = PlayerService.get();
             if (ps != null) ps.togglePause();
             h.postDelayed(PlayerControls.this::update, 150);
             poke();
         });
         playPause.setId(R.id.ctl_playpause);
-        t.addView(playPause);
-        t.setId(R.id.ctl_top);
-        top = t;
-        FrameLayout.LayoutParams tl = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP);
-        tl.setMargins(dp(c, 12), dp(c, 48), dp(c, 12), 0);       // below the status bar
-        root.addView(t, tl);
+        tr.addView(prev); tr.addView(playPause); tr.addView(next);
+        tr.addView(new View(c), new LinearLayout.LayoutParams(0, 1, 1));
+        tr.addView(loop); tr.addView(shuffle);
+        shelf.addView(tr, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        showLoop(); showShuffle();
+        ImageButton browse = button(c, R.drawable.ic_folder_open, "Browse", 44, v -> {
+            setShown(false);
+            v.getContext().startActivity(new android.content.Intent(v.getContext(), BrowseActivity.class)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+        });
+        browse.setId(R.id.ctl_browse);
+        row.addView(browse);
+        // in the player: shrink into PiP; elsewhere (audio only / PiP): bring the player screen up
+        // video up: native PiP (as before); video hidden (audio only): bring the video back
+        pip = button(c, R.drawable.ic_pip, "Picture in picture", 44, v -> {
+            PlayerService ps = PlayerService.get();
+            setShown(false);
+            if (ps != null && ps.videoUp()) ps.videoToPip(null);
+            else service(v.getContext(), PlayerService.ACTION_SHOW);
+        });
+        pip.setId(R.id.ctl_pip);
+        row.addView(pip);
+        row.addView(new View(c), new LinearLayout.LayoutParams(0, 1, 1));
+        // in the player: close the screen (audio continues, as before); elsewhere: stop playback (the tab stays)
+        // video up: close the video (audio continues, as before); otherwise: stop playback (the tab stays)
+        ImageButton close = button(c, R.drawable.ic_close, "Close", 44, v -> {
+            PlayerService ps = PlayerService.get();
+            if (ps != null && ps.videoUp()) ps.stashVideo();
+            else if (ps != null) service(v.getContext(), PlayerService.ACTION_STOP);
+            h.postDelayed(this::update, 300);
+        });
+        close.setId(R.id.ctl_close);
+        close.setImageTintList(ColorStateList.valueOf(CutPanel.RED));
+        row.addView(close);
 
-        LinearLayout b = new LinearLayout(c);
-        b.setOrientation(LinearLayout.VERTICAL);
-        b.setBackground(new com.termux.window.skin.CutPanel(density));
-        b.setPadding(pad, dp(c, 4), pad, dp(c, 8));
         seek = new SeekBar(c);
         seek.setContentDescription("Seek");
         seek.setId(R.id.ctl_seek);
         seek.setMax(1000);
         seek.setProgressTintList(ColorStateList.valueOf(TEAL));
-        seek.setThumbTintList(ColorStateList.valueOf(com.termux.window.skin.CutPanel.RED));   // red playhead
+        seek.setThumbTintList(ColorStateList.valueOf(CutPanel.RED));       // red playhead
         seek.setProgressBackgroundTintList(ColorStateList.valueOf(0x5566FFE8));
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar s, int p, boolean user) {
-                if (user) { showTime(p / 1000.0 * dur()); placeNeko(p, p >= lastNekoProgress ? com.termux.window.skin.NekoView.Mode.RUN_R : com.termux.window.skin.NekoView.Mode.RUN_L); }
-            }
+            @Override public void onProgressChanged(SeekBar s, int p, boolean user) { if (user) showTime(p / 1000.0 * dur()); }
             @Override public void onStartTrackingTouch(SeekBar s) { dragging = true; h.removeCallbacks(hide); }
             @Override public void onStopTrackingTouch(SeekBar s) {
                 dragging = false;
@@ -96,101 +174,223 @@ final class PlayerControls {
                 poke();
             }
         });
-        // track: the neko walks above the seek bar at the playhead (Termux pet sheet)
-        FrameLayout track = new FrameLayout(c);
-        neko = new com.termux.window.skin.NekoView(c, "neko", 36);
-        track.addView(neko, new FrameLayout.LayoutParams(dp(c, 36), dp(c, 36), Gravity.TOP | Gravity.START));
-        FrameLayout.LayoutParams sl = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP);
-        sl.topMargin = neko.available() ? dp(c, 30) : 0;
-        track.addView(seek, sl);
-        if (!neko.available()) neko.setVisibility(View.GONE);
-        b.addView(track, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        shelf.addView(seek, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         time = new TextView(c);
         time.setTypeface(com.termux.window.skin.Skin.font());
         time.setTextColor(0xCC66FFE8);
         time.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        time.setPadding(dp(c, 16), 0, 0, dp(c, 8));
-        b.addView(time);
-        LinearLayout row = new LinearLayout(c);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        ImageButton browse = button(c, R.drawable.ic_folder_open, "Browse", 52, v -> host.onBrowse());
-        browse.setId(R.id.ctl_browse);
-        row.addView(browse);
-        pip = button(c, R.drawable.ic_pip, "Picture in picture", 52, v -> host.onPip());
-        pip.setId(R.id.ctl_pip);
-        row.addView(pip);
-        View gap = new View(c);
-        row.addView(gap, new LinearLayout.LayoutParams(0, 1, 1));
-        ImageButton close = button(c, R.drawable.ic_close, "Close", 52, v -> host.onClose());
-        close.setId(R.id.ctl_close);
-        close.setImageTintList(ColorStateList.valueOf(com.termux.window.skin.CutPanel.RED));
-        row.addView(close);
-        b.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        b.setId(R.id.ctl_bottom);
-        bottom = b;
-        FrameLayout.LayoutParams bl = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
-        bl.setMargins(dp(c, 12), 0, dp(c, 12), dp(c, 28));
-        root.addView(b, bl);
-        topFx = new com.termux.window.fx.PanelFx(t, "player-top");
-        bottomFx = new com.termux.window.fx.PanelFx(b, "player-bottom");
+        time.setPadding(dp(c, 4), 0, 0, 0);
+        shelf.addView(time);
+        // volume = the system media volume (same as the hardware keys)
+        audio = c.getSystemService(android.media.AudioManager.class);
+        LinearLayout vr = new LinearLayout(c);
+        vr.setGravity(Gravity.CENTER_VERTICAL);
+        android.widget.ImageView vi = new android.widget.ImageView(c);
+        vi.setImageResource(R.drawable.ic_volume_up);
+        vi.setImageTintList(ColorStateList.valueOf(TEAL));
+        vr.addView(vi, new LinearLayout.LayoutParams(dp(c, 22), dp(c, 22)));
+        volume = new SeekBar(c);
+        volume.setContentDescription("Volume");
+        volume.setMax(audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC));
+        volume.setProgressTintList(ColorStateList.valueOf(TEAL));
+        volume.setThumbTintList(ColorStateList.valueOf(TEAL));
+        volume.setProgressBackgroundTintList(ColorStateList.valueOf(0x5566FFE8));
+        volume.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar s, int p, boolean user) {
+                if (user) audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, p, 0);
+            }
+            @Override public void onStartTrackingTouch(SeekBar s) { dragging = true; h.removeCallbacks(hide); }
+            @Override public void onStopTrackingTouch(SeekBar s) { dragging = false; poke(); }
+        });
+        vr.addView(volume, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        shelf.addView(vr, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        shelf.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        win.addView(shelf, new LinearLayout.LayoutParams(dp(c, SHELF_W), ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // ---- tab: always there while attached; tap = toggle, swipe right = open, left = close ----
+        tab = new TextView(c);
+        tab.setId(R.id.ctl_tab);
+        tab.setContentDescription("Controls");
+        tab.setText("›");
+        tab.setGravity(Gravity.CENTER);
+        tab.setTextColor(TEAL);
+        tab.setTypeface(com.termux.window.skin.Skin.font());
+        tab.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        tab.setBackground(new CutPanel(density));
+        tab.setAlpha(0f);                            // stashed = nothing visible, only the edge strip takes touches
+        LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(dp(c, TAB_W), dp(c, TAB_H));
+        tl.topMargin = dp(c, 8);
+        win.addView(tab, tl);
+        int slop = android.view.ViewConfiguration.get(c).getScaledTouchSlop();
+        // swipe acts the moment the finger moves (not on lift): the invisible edge strip was hard to hit (2026-11-12)
+        tab.setOnTouchListener(new View.OnTouchListener() {
+            float x0; boolean acted;
+            @Override public boolean onTouch(View v, MotionEvent e) {
+                switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN: x0 = e.getRawX(); acted = false; return true;
+                    case MotionEvent.ACTION_MOVE: {
+                        float dx = e.getRawX() - x0;
+                        if (!acted && dx > slop) { acted = true; open(); }
+                        else if (!acted && dx < -slop) { acted = true; setShown(false); }
+                        return true;
+                    }
+                    case MotionEvent.ACTION_UP:
+                        if (!acted) { if (shown) setShown(false); else open(); }
+                        return true;
+                }
+                return true;
+            }
+        });
+
+        fx = new com.termux.window.fx.PanelFx(shelf, "player-shelf");
+
     }
 
-    private final com.termux.window.skin.NekoView neko;
-    private final com.termux.window.fx.PanelFx topFx, bottomFx;
-    private int lastNekoProgress = -1;
+    private void open() { setShown(true); poke(); }
+    void openFromEdge() { open(); }
 
-    /** Neko over the playhead; mode by what the playhead does. */
-    private void placeNeko(int progress, com.termux.window.skin.NekoView.Mode m) {
-        if (neko.getVisibility() != View.VISIBLE) return;
-        View track = (View) neko.getParent();
-        float x = (track.getWidth() - neko.getWidth()) * (progress / 1000f);
-        if (Math.abs(neko.getTranslationX() - x) > 1) neko.setTranslationX(x);
-        neko.setMode(m);
-        lastNekoProgress = progress;
+    private void showLoop() {
+        loop.setImageResource(loopMode == 2 ? R.drawable.ic_repeat_one : R.drawable.ic_repeat);
+        loop.setAlpha(loopMode == 0 ? 0.4f : 1f);
+        loop.setContentDescription(loopMode == 0 ? "Loop off" : loopMode == 1 ? "Loop playlist" : "Loop this file");
     }
 
-    /** Glitch burst on both panels (menu opened, scrub). */
-    void burst(long ms) { topFx.trigger(ms); bottomFx.trigger(ms); }
+    private void showShuffle() {
+        shuffle.setAlpha(shuffled ? 1f : 0.4f);
+        shuffle.setContentDescription(shuffled ? "Shuffle on" : "Shuffle off");
+    }
 
-    /** Video (tap to toggle, auto-hide) or music (always shown, no PiP button). */
+
+    /** Glitch burst on the shelf (opened, scrub/zoom start). */
+    void burst(long ms) { fx.trigger(ms); }
+
+    /** Player screen shows a video (tap toggles, auto-hide) or music (shelf stays out). */
     void setVideo(boolean v) {
         video = v;
-        pip.setVisibility(v ? View.VISIBLE : View.GONE);
-        if (!v) setShown(true); else poke();
+        musicScreen = owner != null && !v;
+        if (musicScreen) setShown(true); else poke();
     }
 
     boolean isShown() { return shown; }
 
-    /** Tap on the screen (video): toggle. */
-    void toggle() { if (!video) return; if (shown) setShown(false); else { setShown(true); poke(); } }
-
-    void start() { if (!running) { running = true; h.post(tick); } topFx.attach(); bottomFx.attach(); poke(); }
-    void stop() { running = false; h.removeCallbacks(tick); h.removeCallbacks(hide); topFx.detach(); bottomFx.detach(); }
-
-    /** In PiP the system draws its own controls. */
-    void setInPip(boolean inPip) { root.setVisibility(inPip ? View.GONE : View.VISIBLE); }
-
-    private void setShown(boolean s) {
-        if (s && !shown) h.post(() -> burst(220));               // the menu "glitches in"
-        shown = s;
-        int v = s ? View.VISIBLE : View.GONE;
-        top.setVisibility(v); bottom.setVisibility(v);
-        h.removeCallbacks(hide);
+    private static void service(Context c, String action) {
+        try { c.startService(new android.content.Intent(c, PlayerService.class).setAction(action)); }
+        catch (RuntimeException e) { android.util.Log.w(PlayerService.TAG, "shelf -> " + action + ": " + e); }
     }
 
-    /** Restart the auto-hide timer (video, playing). */
+    /** Tap on the video: shelf out / back. */
+    void toggle() { if (shown) setShown(false); else open(); }
+
+    // the 1 Hz tick + beat glitch run only while the shelf is out (the tab alone costs nothing)
+    private void start() { if (!running) { running = true; h.post(tick); fx.attach(); } }
+    private void stop() { if (running) { running = false; h.removeCallbacks(tick); fx.detach(); } }
+
+    /** Permanent: put the tab up as its own overlay window (RemoteService at boot; the player screen re-ensures). */
+    static void up(Context any) { get(any).ensureOverlay(); }
+    static void down() { if (shared != null) shared.removeOverlay(); }
+
+    private boolean ensureOverlay() {
+        if (overlaid) return true;
+        Context c = win.getContext();
+        if (fallbackParent != null) { fallbackParent.removeView(win); fallbackParent = null; }
+        try {
+                WindowManager.LayoutParams p = new WindowManager.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                                | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                        PixelFormat.TRANSLUCENT);
+                p.gravity = Gravity.TOP | Gravity.START;
+                p.y = dp(c, TOP_Y);
+                p.setTitle("FloatControls");
+                wm.addView(win, p);
+                overlaid = true;
+                android.util.Log.i(PlayerService.TAG, "shelf tab up");
+        } catch (RuntimeException e) {              // no overlay permission: only inside the player screen
+            android.util.Log.w(PlayerService.TAG, "shelf overlay refused: " + e);
+        }
+        return overlaid;
+    }
+
+    private void removeOverlay() {
+        if (!overlaid) return;
+        setShown(false);
+        try { wm.removeViewImmediate(win); } catch (RuntimeException ignored) {}
+        overlaid = false;
+    }
+
+    /** Player screen resumed full-size: route PiP/close to it; overlay refused -> shelf goes inside {@code fallback}. */
+    void bind(Object who, Host hst, FrameLayout fallback) {
+        owner = who; host = hst;
+        if (!ensureOverlay() && fallbackParent == null) {
+            fallbackParent = fallback;
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START);
+            lp.topMargin = dp(win.getContext(), TOP_Y);
+            fallback.addView(win, lp);
+        }
+        poke();
+    }
+
+    /** Player screen paused (PiP, home, browser) or gone. The tab stays (overlay); only the routing goes. */
+    void unbind(Object who) {
+        if (owner != who) return;
+        owner = null; host = null; musicScreen = false;
+        if (fallbackParent != null) { setShown(false); fallbackParent.removeView(win); fallbackParent = null; }
+        poke();
+    }
+
+    /** Slide the shelf out of / back into the left edge; the tab rides along on its right side. */
+    private void setShown(boolean s) {
+        h.removeCallbacks(hide);
+        if (s == shown) return;
+        shown = s;
+        if (s) { start(); update(); } else stop();
+        tab.setText("‹");
+        tab.animate().alpha(s ? 1f : 0f).setDuration(SLIDE_MS).start();
+        float w = shelf.getLayoutParams().width;
+        shelf.animate().cancel();
+        if (s) {
+            shelf.setVisibility(View.VISIBLE);
+            shelf.setTranslationX(-w);
+            shelf.animate().translationX(0).setDuration(SLIDE_MS).withEndAction(() -> burst(220)).start();   // glitches in
+        } else {
+            shelf.animate().translationX(-w).setDuration(SLIDE_MS)
+                    .withEndAction(() -> { if (!shown) shelf.setVisibility(View.GONE); }).start();
+        }
+    }
+
+    /** Stays out on the music screen, while scrubbing, and while the player screen shows a paused video. */
+    private boolean keepOut() {
+        PlayerService ps = PlayerService.get();
+        return musicScreen || dragging || (owner != null && ps != null && ps.isPaused());
+    }
+
+    /** Restart the 3 s auto-hide timer. */
     private void poke() {
         h.removeCallbacks(hide);
-        PlayerService ps = PlayerService.get();
-        if (video && shown && ps != null && !ps.isPaused() && !dragging) h.postDelayed(hide, HIDE_MS);
+        if (shown && !keepOut()) h.postDelayed(hide, HIDE_MS);
     }
-
 
     private double dur() { PlayerService ps = PlayerService.get(); return ps == null ? 0 : ps.duration(); }
 
     private void update() {
+        if (!dragging) {
+            int vol = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC);
+            if (vol != volume.getProgress()) volume.setProgress(vol);
+        }
         PlayerService ps = PlayerService.get();
-        if (ps == null) return;
+        boolean has = ps != null && ps.hasFile();
+        if (playPause.isEnabled() != has) { playPause.setEnabled(has); playPause.setAlpha(has ? 1f : 0.35f); }
+        boolean pipOk = has && ps.videoAspect() > 0;
+        if ((pip.getVisibility() == View.VISIBLE) != pipOk) pip.setVisibility(pipOk ? View.VISIBLE : View.GONE);
+        if (!has) {                                  // nothing loaded: the shelf is a launcher (browser button)
+            if (!"Nothing playing".contentEquals(title.getText())) title.setText("Nothing playing");
+            if (seek.isEnabled()) { seek.setEnabled(false); seek.setProgress(0); }
+            if (time.length() > 0) time.setText("");
+            return;
+        }
         // only touch views that changed (each change is an accessibility event; constant churn keeps the UI
         // from ever being "idle" for uiautomator / accessibility services)
         String tt = ps.title();
@@ -207,13 +407,9 @@ final class PlayerControls {
             int pr = d > 0 ? (int) Math.round(p / d * 1000) : 0;
             if (pr != seek.getProgress()) seek.setProgress(pr);
             showTime(p);
-            // asleep when paused; a few steps when the playhead moved; else sitting
-            placeNeko(pr, paused ? com.termux.window.skin.NekoView.Mode.SLEEP
-                    : pr != lastNekoProgress && lastNekoProgress >= 0 ? com.termux.window.skin.NekoView.Mode.RUN_R
-                    : com.termux.window.skin.NekoView.Mode.SIT);
         }
-        if (paused) h.removeCallbacks(hide);
-        else if (video && shown && !h.hasCallbacks(hide) && !dragging) h.postDelayed(hide, HIDE_MS);
+        if (keepOut()) h.removeCallbacks(hide);
+        else if (shown && !h.hasCallbacks(hide)) h.postDelayed(hide, HIDE_MS);
     }
 
     private void showTime(double p) {
@@ -236,7 +432,7 @@ final class PlayerControls {
         b.setBackground(a.getDrawable(0));
         a.recycle();
         b.setScaleType(ImageButton.ScaleType.FIT_CENTER);
-        int p = dp(c, sizeDp >= 72 ? 14 : 12);
+        int p = dp(c, 12);
         b.setPadding(p, p, p, p);
         b.setOnClickListener(l);
         b.setLayoutParams(new LinearLayout.LayoutParams(dp(c, sizeDp), dp(c, sizeDp)));

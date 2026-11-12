@@ -28,7 +28,9 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
     public static final String IPC_PATH = "/data/data/com.termux/files/usr/tmp/float-mpv.sock";
     public static final String LOG_PATH = "/data/data/com.termux/files/usr/tmp/float-mpv.log";
     // defaults from scope.md 2026-11-07 (Task 1 probe): zero-copy into GL; HDR auto-switch pending user OK
-    static final String DEFAULT_VO = "gpu", DEFAULT_HWDEC = "mediacodec";
+    // 2026-11-12 (user): the bare path for ALL video - the hardware decoder writes straight into the window's surface,
+    // mpv draws nothing (no mpv subtitles/OSD; user: fine). Software-decoded files fall back to gpu (see hwdecCheck).
+    static final String DEFAULT_VO = "mediacodec_embed", DEFAULT_HWDEC = "mediacodec";
     private static final String CHANNEL = "player";
     private static final int NOTIF_ID = 1, ERR_ID = 2;
 
@@ -117,6 +119,7 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
             showScreen();
         } else if (ACTION_HIDE.equals(action)) {
             PlayerActivity.finishIfShown();
+            stashVideo();
         }
         if (!mpvReady) {                 // nothing to play (unknown action, or load failed): never linger
             stopForeground(true);
@@ -169,7 +172,6 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         MpvBridge.observe("metadata/by-key/artist", MpvBridge.FORMAT_STRING);
         MpvBridge.observe("eof-reached", MpvBridge.FORMAT_FLAG);
         MpvBridge.observe("video-params/gamma", MpvBridge.FORMAT_STRING);
-        MpvBridge.observe("time-pos", MpvBridge.FORMAT_DOUBLE);
         MpvBridge.observe("idle-active", MpvBridge.FORMAT_FLAG);
         com.termux.window.MediaKeys.setLocalListener(new com.termux.window.MediaKeys.Listener() {
             @Override public void onOwnerChanged(com.termux.window.MediaKeys.Owner o) {
@@ -203,8 +205,67 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         MpvBridge.setPropertyAsync("pause", "no");
     }
 
+    // ---- video = Guake-style overlay (2026-11-12); native PiP kept via PlayerActivity ----
+    private VideoOverlay overlay;
+    private VideoOverlay overlay() { if (overlay == null) overlay = new VideoOverlay(this); return overlay; }
+
+    /** Video: drop it down as the top overlay (a PiP, if any, folds back into it). Music: pull the shelf out. */
+    /**
+     * The mode the user left the video in (2026-11-12): a new file / the next track starts in the SAME mode instead of
+     * popping up full size. OVERLAY = top drop-down, PIP = native PiP, STASH = stashed / PiP dismissed (audio, warm
+     * while the stash window lives). Back to OVERLAY after a full stop.
+     */
+    enum VMode { OVERLAY, PIP, STASH }
+    private VMode vmode = VMode.OVERLAY;
+
+    /** Explicit show (shelf, notification, cutout): the top overlay. Music: pull the shelf out. */
     private void showScreen() {
-        startActivity(new Intent(this, PlayerActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        if (aspect > 0) { vmode = VMode.OVERLAY; PlayerActivity.finishIfShown(); overlay().show(); }
+        else PlayerControls.get(this).openFromEdge();
+    }
+
+    /** A new file with video is ready: present it in the current mode. */
+    private void presentNewVideo() {
+        Log.i(TAG, "new video -> " + vmode);
+        switch (vmode) {
+            case OVERLAY: if (!videoUp()) { PlayerActivity.finishIfShown(); overlay().show(); } break;
+            case PIP: if (!PlayerActivity.isUp()) videoToPip(null); break;
+            case STASH: break;                    // stays stashed (warm window keeps rendering) / audio only
+        }
+    }
+
+    /** The PiP was swiped away (not handed back to the overlay): audio only = stashed. */
+    void onPipGone() { if (vmode == VMode.PIP) { vmode = VMode.STASH; Log.i(TAG, "PiP dismissed -> STASH"); } }
+
+    boolean videoUp() { return overlay != null && overlay.isShown(); }
+    /** Remove the video window (PiP hand-over, stop): the decoder goes off. */
+    void hideVideo() { if (overlay != null) overlay.hide(); }
+    /** User hides the video: WARM stash - decoder keeps running into a 1 px off-screen surface, comes back with no cut. */
+    void stashVideo() { vmode = VMode.STASH; if (overlay != null) overlay.stash(); }
+    /** Cutout swipe right: video up <-> warm stash (a PiP folds back into the overlay). */
+    void toggleVideo() { if (videoUp()) stashVideo(); else showVideo(); }
+    void showVideo() { if (aspect > 0) showScreen(); }
+
+    /** Pinch-in / PiP button: overlay -> native PiP, launched straight into PiP from the overlay's rect. */
+    void videoToPip(android.graphics.Rect from) {
+        if (aspect <= 0 || android.os.Build.VERSION.SDK_INT < 33) return;
+        double a = Math.max(1 / 2.39, Math.min(2.39, aspect));
+        android.app.PictureInPictureParams.Builder b = new android.app.PictureInPictureParams.Builder()
+                .setAspectRatio(new android.util.Rational((int) Math.round(a * 1000), 1000))
+                .setAutoEnterEnabled(true).setSeamlessResizeEnabled(true);
+        if (from != null && !from.isEmpty()) b.setSourceRectHint(from);
+        Log.i(TAG, "overlay -> PiP");
+        vmode = VMode.PIP;
+        hideVideo();
+        relaunchIntoPip(b.build());
+    }
+
+    /** The PiP was expanded: back into the top overlay. */
+    void pipToOverlay() { Log.i(TAG, "PiP expanded -> overlay"); vmode = VMode.OVERLAY; if (aspect > 0 && mpvReady) overlay().show(); }
+
+    @Override public void onConfigurationChanged(android.content.res.Configuration c) {
+        super.onConfigurationChanged(c);
+        if (overlay != null) overlay.relayout();
     }
 
     /** Android 13+: start the player directly as a PiP (after the old instance has finished). */
@@ -220,14 +281,31 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
 
     // ---- called by PlayerActivity (main thread) ----
     void setUi(Listener l) { ui = l; if (l != null && aspect > 0) l.onVideoAspect(aspect); }
+    /** Only the activity that registered may unregister (a relaunched one registers before the old one stops). */
+    void clearUi(Listener l) { if (ui == l) ui = null; }
     double videoAspect() { return aspect; }
+    /** A file is loaded (playing or paused): the shelf shows it; otherwise the shelf is a launcher. */
+    boolean hasFile() { return fileLoaded; }
+    /**
+     * Surface attach/detach run on ONE ordered worker, never on the main thread: they are synchronous mpv calls, and a
+     * wedged hardware decoder (MediaCodec stuck in dequeueOutputBuffer after a fast scrub, 2026-11-12) blocked them
+     * forever -> the whole app froze in surfaceDestroyed.
+     */
+    private final java.util.concurrent.ExecutorService surfaceWorker =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> new Thread(r, "mpv-surface"));
+
     void onSurfaceReady(Surface s) {
         if (!mpvReady) return;
-        MpvBridge.attachSurface(s);
         attachedSurface = s;
         surfaceAttached = true;
-        if (!screenOff) videoOn();               // before releasing a held load: a video-only file needs vid on
-        releaseHook(-1, "surface ready");
+        surfaceWorker.execute(() -> {
+            MpvBridge.attachSurface(s);
+            main.post(() -> {
+                if (attachedSurface != s || !mpvReady) return;
+                if (!screenOff) videoOn();       // before releasing a held load: a video-only file needs vid on
+                releaseHook(-1, "surface ready");
+            });
+        });
     }
 
     /**
@@ -254,9 +332,17 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         if (s != attachedSurface) { Log.i(TAG, "stale surfaceDestroyed ignored"); return; }
         attachedSurface = null;
         surfaceAttached = false;
-        MpvBridge.setPropertyString("vid", "no");     // release the decoder while the surface is still valid
-        MpvBridge.detachSurface();
-        Log.i(TAG, "video off");
+        // release the decoder while the surface is still valid -- but wait at most 500 ms: a wedged decoder never
+        // answers, and then it isn't drawing into the surface anyway
+        java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+        surfaceWorker.execute(() -> {
+            MpvBridge.setPropertyString("vid", "no");
+            MpvBridge.detachSurface();
+            done.countDown();
+        });
+        boolean ok;
+        try { ok = done.await(500, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (InterruptedException e) { ok = false; }
+        Log.i(TAG, ok ? "video off" : "video off: mpv did not answer in 500 ms (decoder wedged?) - not waiting");
     }
     void onScreenShown() { Log.i(TAG, "screen shown"); }
 
@@ -272,10 +358,40 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
     void togglePause() { if (live()) MpvBridge.commandAsync(new String[]{"cycle", "pause"}); }
     void seekRelative(double s) { if (live()) MpvBridge.commandAsync(new String[]{"seek", String.valueOf(s), "relative"}); }
     /** Scrub gesture: fast keyframe seeks while dragging, one exact seek on release. */
+    // throttle: at most ONE keyframe seek in flight (next one after playback-restart). Unthrottled, a fast scrub sent
+    // ~100 seeks in 2 s (one MediaCodec flush each) and the hardware decoder wedged on the last one (2026-11-12).
+    private boolean seekInFlight;
+    private long seekSentAt;
+    private double pendingScrub = -1;
     void scrubTo(double s, boolean exact) {
-        if (live()) MpvBridge.commandAsync(new String[]{"seek", String.valueOf(s), exact ? "absolute+exact" : "absolute+keyframes"});
+        if (!live()) return;
+        long now = android.os.SystemClock.uptimeMillis();
+        if (!exact && seekInFlight && now - seekSentAt < 1000) { pendingScrub = s; return; }
+        pendingScrub = -1;
+        seekInFlight = true; seekSentAt = now; timePos = s;
+        MpvBridge.commandAsync(new String[]{"seek", String.valueOf(s), exact ? "absolute+exact" : "absolute+keyframes"});
     }
-    void seekAbsolute(double s) { if (live()) MpvBridge.commandAsync(new String[]{"seek", String.valueOf(s), "absolute"}); }
+    private void onSeekDone() {
+        seekInFlight = false;
+        if (pendingScrub >= 0) { double t = pendingScrub; scrubTo(t, false); }
+    }
+
+    // ---- transport (shelf) ----
+    /** Previous: back to the start if more than 3 s in, else the previous playlist entry. */
+    void prev() {
+        if (!live()) return;
+        if (timePos > 3) MpvBridge.commandAsync(new String[]{"seek", "0", "absolute+exact"});
+        else MpvBridge.commandAsync(new String[]{"playlist-prev", "weak"});
+    }
+    void next() { if (live()) MpvBridge.commandAsync(new String[]{"playlist-next", "weak"}); }
+    /** 0 = off, 1 = whole playlist, 2 = this file. */
+    void setLoop(int mode) {
+        if (!live()) return;
+        MpvBridge.setPropertyAsync("loop-playlist", mode == 1 ? "inf" : "no");
+        MpvBridge.setPropertyAsync("loop-file", mode == 2 ? "inf" : "no");
+    }
+    void setShuffle(boolean on) { if (live()) MpvBridge.commandAsync(new String[]{on ? "playlist-shuffle" : "playlist-unshuffle"}); }
+    void seekAbsolute(double s) { if (live()) { timePos = s; MpvBridge.commandAsync(new String[]{"seek", String.valueOf(s), "absolute"}); } }
     void onScreenGone() { Log.i(TAG, "screen gone"); }
 
     /**
@@ -284,7 +400,9 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
      * nothing touches mpv while it dies; a PLAY that arrives meanwhile is queued and run afterwards.
      */
     private void shutdown() {
+        vmode = VMode.OVERLAY;                   // next session starts as the overlay
         PlayerActivity.finishIfShown();
+        hideVideo();
         if (!mpvReady) { if (!tearingDown) { stopForeground(true); stopSelf(); } return; }
         mpvReady = false;
         tearingDown = true;
@@ -317,6 +435,7 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         if (mpvReady) {
             Log.i(TAG, "destroyed while playing -> teardown");
             PlayerActivity.finishIfShown();
+            hideVideo();
             mpvReady = false; tearingDown = true; queuedPlay = null;
             main.removeCallbacksAndMessages(null);
             if (session != null) { session.release(); session = null; }
@@ -357,7 +476,7 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
             // video: screen (as before); music: the controls screen, but only for a file the user opened
             // (a playlist moving on must not pop the screen up again) and not into a locked/off screen
             boolean userOpened = screenForNextLoad; screenForNextLoad = false;
-            if (aspect > 0) main.post(() -> { if (mpvReady) showScreen(); });
+            if (aspect > 0) main.post(() -> { if (mpvReady) presentNewVideo(); });
             else if (userOpened) main.post(() -> { if (mpvReady && !screenOff) showScreen(); });
             boolean hasAudio = false;
             int n = (int) num(MpvBridge.getPropertyString("track-list/count"));
@@ -388,13 +507,13 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
 
     // ---- mpv events (native event thread) ----
     @Override public void onEvent(int id) {
-        if (id == MpvBridge.EVENT_FILE_LOADED) { fileLoaded = true; Log.i(TAG, "file-loaded"); readVideoTrack(); }
+        if (id == MpvBridge.EVENT_FILE_LOADED) { fileLoaded = true; Log.i(TAG, "file-loaded"); readVideoTrack(); startPolling(); }
         else if (id == MpvBridge.EVENT_START_FILE) {
             fileLoaded = false; demuxW = demuxH = paramsAspect = 0; publishAspect();
             if (!baseVo.equals(MpvBridge.vo())) main.post(() -> { if (live()) switchVoClean(baseVo); });
         }
         else if (id == MpvBridge.EVENT_END_FILE) Log.i(TAG, "end-file");
-        else if (id == MpvBridge.EVENT_PLAYBACK_RESTART) main.post(() -> { if (live() && session != null) session.position(posMs()); });
+        else if (id == MpvBridge.EVENT_PLAYBACK_RESTART) main.post(() -> { onSeekDone(); if (live() && session != null) session.position(posMs()); });
         else if (id == MpvBridge.EVENT_SHUTDOWN && mpvReady) {   // mpv quit by itself (e.g. "quit" over IPC)
             Log.i(TAG, "mpv quit -> stopping service");
             main.post(this::shutdown);
@@ -402,8 +521,7 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
     }
 
     @Override public void onProperty(String name, String value) {
-        if ("time-pos".equals(name)) { timePos = num(value); return; }      // every frame: cache only
-        if ("video-params/aspect".equals(name)) { paramsAspect = num(value); publishAspect(); }
+        if ("video-params/aspect".equals(name)) { paramsAspect = num(value); publishAspect(); if (paramsAspect > 0) hwdecCheck(); }
         else if ("pause".equals(name)) { paused = "yes".equals(value); main.post(this::refresh); }
         else if ("media-title".equals(name) && value != null) { title = value; main.post(this::refresh); }
         else if ("duration".equals(name)) { duration = num(value); main.post(this::refresh); }
@@ -412,6 +530,30 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         else if ("idle-active".equals(name)) { idle = "yes".equals(value); main.post(this::refresh); }
         else if ("video-params/gamma".equals(name) && hdrAuto && ("pq".equals(value) || "hlg".equals(value)))
             main.post(() -> { if (live()) { Log.i(TAG, "HDR (" + value + ") -> mediacodec_embed"); switchVoClean("mediacodec_embed"); } });
+    }
+
+    /**
+     * Event thread, once the video decoder produced frames: mediacodec_embed can only show HARDWARE-decoded frames;
+     * a file the hardware can't decode (10-bit H.264, VVC ...) is decoded in software -> switch this file to gpu.
+     */
+    private void hwdecCheck() {
+        if (!"mediacodec_embed".equals(MpvBridge.vo())) return;
+        String hw = MpvBridge.getPropertyString("hwdec-current");
+        if (hw == null || hw.isEmpty() || "no".equals(hw)) {
+            Log.i(TAG, "software decoding (hwdec-current=" + hw + ") -> gpu for this file");
+            main.post(() -> { if (live()) switchVoClean("gpu"); });
+        }
+    }
+
+    // position: READ once a second (shelf, notification) instead of mpv reporting it every frame (2026-11-12)
+    private final java.util.concurrent.ScheduledExecutorService poller =
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> new Thread(r, "mpv-poll"));
+    private java.util.concurrent.ScheduledFuture<?> pollTask;
+    private void startPolling() {
+        if (pollTask != null) return;
+        pollTask = poller.scheduleWithFixedDelay(() -> {
+            if (live() && fileLoaded) timePos = num(MpvBridge.getPropertyString("time-pos"));
+        }, 0, 1, java.util.concurrent.TimeUnit.SECONDS);
     }
 
     /** First real video track's container size (vid=no means no current video track). Event thread. */

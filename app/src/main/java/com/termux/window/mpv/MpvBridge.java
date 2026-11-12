@@ -27,8 +27,10 @@ public final class MpvBridge {
 
     private static volatile EventListener listener;
     private static boolean nativeLoaded;
-    private static String configuredVo = "gpu";
-    private static boolean surfaceAttached;
+    // volatile + no lock for the main-thread accessors: attach/detach (synchronized, mpv-surface worker) can block
+    // on a wedged decoder; vo()/hasSurface()/switchVo() must still answer (hang 2026-11-12)
+    private static volatile String configuredVo = "gpu";
+    private static volatile boolean surfaceAttached;
 
     static {
         System.loadLibrary("mpvbridge");
@@ -58,11 +60,11 @@ public final class MpvBridge {
     public static void setEventListener(EventListener l) { listener = l; }
 
     /** The vo to use whenever a surface is attached (e.g. "gpu", "mediacodec_embed"). */
-    public static synchronized void setVo(String vo) { configuredVo = vo; }
-    public static synchronized String vo() { return configuredVo; }
+    public static void setVo(String vo) { configuredVo = vo; }
+    public static String vo() { return configuredVo; }
 
     /** Change the vo now (if a surface is attached) and for later attaches. */
-    public static synchronized void switchVo(String vo) {
+    public static void switchVo(String vo) {
         if (vo.equals(configuredVo)) return;
         configuredVo = vo;
         if (surfaceAttached) setPropertyAsync("vo", vo);         // called from the UI thread
@@ -88,7 +90,7 @@ public final class MpvBridge {
         Log.i(TAG, "surface detached");
     }
 
-    public static synchronized boolean hasSurface() { return surfaceAttached; }
+    public static boolean hasSurface() { return surfaceAttached; }
 
     // called from the native event thread
     @SuppressWarnings("unused")

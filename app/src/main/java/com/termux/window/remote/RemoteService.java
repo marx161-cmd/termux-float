@@ -86,6 +86,9 @@ public class RemoteService extends Service {
         netThread.start();
         net = new Handler(netThread.getLooper());
         instance = this;
+        // the player's pull-out controls tab lives as long as this always-running service (user 2026-11-12:
+        // there before the player opens, stays after the music is closed)
+        com.termux.window.player.Shelf.up(this);
         com.termux.window.MediaKeys.setComradeListener(o -> {
             if (session == null) return;
             session.setActive(o == com.termux.window.MediaKeys.Owner.COMRADE);
@@ -117,6 +120,7 @@ public class RemoteService extends Service {
 
     @Override public void onDestroy() {
         if (instance == this) instance = null;
+        com.termux.window.player.Shelf.down();
         com.termux.window.MediaKeys.setComradeListener(null);
         generation++;
         main.removeCallbacksAndMessages(null);
