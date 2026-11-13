@@ -134,6 +134,14 @@ final class PlayerControls {
         });
         browse.setId(R.id.ctl_browse);
         row.addView(browse);
+        // comrade mode (scope 2026-11-13): the desktop's queue + library
+        ImageButton comrade = button(c, R.drawable.ic_comrade, "Comrade music", 44, v -> {
+            setShown(false);
+            v.getContext().startActivity(new android.content.Intent(v.getContext(), ComradeActivity.class)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+        });
+        comrade.setId(R.id.ctl_comrade);
+        row.addView(comrade);
         // in the player: shrink into PiP; elsewhere (audio only / PiP): bring the player screen up
         // video up: native PiP (as before); video hidden (audio only): bring the video back
         pip = button(c, R.drawable.ic_pip, "Picture in picture", 44, v -> {

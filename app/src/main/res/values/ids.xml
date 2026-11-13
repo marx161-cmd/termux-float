@@ -20,4 +20,21 @@
     <item name="browse_row" type="id" />
     <item name="browse_star" type="id" />
     <item name="browse_play_folder" type="id" />
+    <!-- comrade mode (scope 2026-11-13) -->
+    <item name="ctl_comrade" type="id" />
+    <item name="comrade_tab_queue" type="id" />
+    <item name="comrade_tab_library" type="id" />
+    <item name="comrade_close" type="id" />
+    <item name="comrade_now" type="id" />
+    <item name="comrade_state" type="id" />
+    <item name="comrade_list" type="id" />
+    <item name="comrade_search" type="id" />
+    <item name="comrade_row" type="id" />
+    <item name="comrade_prev" type="id" />
+    <item name="comrade_playpause" type="id" />
+    <item name="comrade_next" type="id" />
+    <item name="comrade_reshuffle" type="id" />
+    <item name="comrade_start_all" type="id" />
+    <item name="comrade_start_favs" type="id" />
+    <item name="comrade_stop" type="id" />
 </resources>

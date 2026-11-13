@@ -349,3 +349,28 @@ use my phone the whole thing with having it where it doesn't take up space is ki
   docked by the stash patch); expanding the PiP = back to the top overlay; dismissing it = audio only. Only the
   full-size video moved into the overlay. Shelf: PiP button = PiP (video hidden -> brings the video back), close =
   hide video (audio continues) when the video is up, else stop - same meaning as before.
+
+## 2026-11-13 — comrade mode: the phone shows + edits the DESKTOP music queue (user: "go ahead")
+User idea: "my phone controls the music on the desktop but it looks as if it plays on the phone - see what tracks are
+coming, shuffle around in the playlist, add and remove stuff, sort through the tracks". No handoff (user: "I don't
+think there is much use in having it jump over"). Library access wanted, incl. playing desktop files ON the phone.
+- Desktop: `~/bin/shader-music` moves VLC -> mpv (VLC's MPRIS TrackList cannot reorder). mpv gets the Fedora
+  `mpv-mpris` 1.2 plugin (extracted to `~/.local/lib/mpv/mpris.so`, only this instance loads it), `--shuffle` makes the
+  shuffled order the real playlist (= a visible queue), JSON IPC at `$XDG_RUNTIME_DIR/shader-music.sock`.
+  Verified: cybersyn-relay already publishes mpv on `cybersyn/comrade/media/status` (existing comrade card unchanged);
+  mpv's MPRIS position is precise. Renderer + friends need "mpv" in nowplaying.py ACCEPT.
+- Bridge on comrade: `~/bin/music-queue-bridge` (user unit), mpv IPC <-> MQTT (same broker), topics
+  `cybersyn/comrade/music/{queue,library,cmd,bridge}`. Queue = whole playlist with stable mpv entry ids + current id.
+  Library = tracks.db (+ analysis json: duration, bpm, stage) + favs; artist/title from "Artist - Title" file names.
+  Commands by entry id (never by index): jump, move, remove, add (now/next/end), shuffle, start (all/favs), stop, fav.
+- Float: comrade mode in the shelf -> queue list (tap = jump, drag = move, swipe = remove) + library (search;
+  "desktop: next / end" or "play here" = local playback from `smb://100.108.8.60/DDRXT4/...`, ffmpeg rev 4).
+- Testing while the user is away: Oppo sender muted (`oppo-silent` state + apply, no loop); phone-side playback
+  tests with null audio output.
+- **Built + installed same evening (0.18.0 / 1002), uncommitted; user driving -> screen test pending:**
+  desktop side live (shader-music on mpv, music-queue-bridge.service enabled); bridge e2e over MQTT: move, move to
+  end, remove, add next/end/now (also while stopped -> starts the shuffle), jump, stale-id error, non-library path
+  rejected, fav toggle - all PASS. Fixes found on the way: mpv `insert-next-play` only plays when idle (now
+  insert-next + playlist-play-index); systemd user PATH lacks ~/.local/bin (absolute mpv path); bridge waits for
+  playlist-pos >= 0 after a start. JVM MusicDataTest 8/8, RelayStatusTest 7/7. smb paths with spaces work raw and
+  percent-encoded; the app encodes per segment. Not yet seen on screen: ComradeActivity layout, drag/swipe, popups.

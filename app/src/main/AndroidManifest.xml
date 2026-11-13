@@ -73,6 +73,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- comrade mode: the desktop's music queue + library (scope 2026-11-13); opened from the shelf -->
+        <activity android:name=".player.ComradeActivity" android:exported="true" android:label="Comrade"
+            android:theme="@style/Theme.FloatPlayer" android:taskAffinity="com.termux.window.player"
+            android:excludeFromRecents="true" android:windowSoftInputMode="adjustResize|stateHidden"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
         <!-- comrade remote: MQTT status -> "comrade" media card; started at boot and on first app start -->
         <!-- camera-cutout swipe right (shaderfx in SystemUI); STATUS_BAR_SERVICE = only SystemUI may send -->
         <receiver android:name=".player.CutoutReceiver" android:exported="true"
