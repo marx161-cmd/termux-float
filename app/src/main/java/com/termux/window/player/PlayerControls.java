@@ -62,6 +62,10 @@ final class PlayerControls {
     private final ImageButton playPause, pip, loop, shuffle;
     private final SeekBar volume;
     private boolean desk;                            // showing comrade's playback (see class doc)
+    // album cover as a teal hologram behind the shelf (user 2026-11-14)
+    private final com.termux.window.skin.HoloCover holo;
+    private String coverKey;
+    private static final java.util.concurrent.ExecutorService COVER_IO = java.util.concurrent.Executors.newSingleThreadExecutor();
     private long volHoldUntil, volSentAt;            // after a drag: ignore stale comrade volume; send throttle
     private final Runnable volFlush = () -> sendDeskVolume(true);
     private int loopMode;                            // 0 off, 1 playlist, 2 this file (reset per player start)
@@ -89,14 +93,16 @@ final class PlayerControls {
         // ---- shelf ----
         shelf = new LinearLayout(c);
         shelf.setOrientation(LinearLayout.VERTICAL);
-        shelf.setBackground(new CutPanel(density));
+        holo = new com.termux.window.skin.HoloCover(density);
+        shelf.setBackground(new android.graphics.drawable.LayerDrawable(
+                new android.graphics.drawable.Drawable[]{new CutPanel(density), holo}));
         shelf.setPadding(dp(c, 12), dp(c, 8), dp(c, 12), dp(c, 8));
         shelf.setId(R.id.ctl_bottom);
         shelf.setVisibility(View.GONE);
 
         title = new TextView(c);
         title.setTypeface(com.termux.window.skin.Skin.font());
-        title.setTextColor(TEAL);
+        title.setTextColor(CutPanel.RED);                  // red text over the teal hologram (user 2026-11-14)
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         title.setSingleLine(true);
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -200,7 +206,7 @@ final class PlayerControls {
         shelf.addView(seek, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         time = new TextView(c);
         time.setTypeface(com.termux.window.skin.Skin.font());
-        time.setTextColor(0xCC66FFE8);
+        time.setTextColor(0xCCFF0062);
         time.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         time.setPadding(dp(c, 4), 0, 0, 0);
         shelf.addView(time);
@@ -448,6 +454,7 @@ final class PlayerControls {
             loop.setVisibility(sideBtns); shuffle.setVisibility(sideBtns);
             volHoldUntil = 0; lastPaused = null;
         }
+        updateCover(ps);
         if (desk) { updateDesk(cs); return; }
         if (!dragging && has) {
             int vol = ps.volume();
@@ -482,6 +489,40 @@ final class PlayerControls {
         }
         if (keepOut()) h.removeCallbacks(hide);
         else if (shown && !h.hasCallbacks(hide)) h.postDelayed(hide, HIDE_MS);
+    }
+
+    /** The cover for what the shelf shows: comrade = the card's art; phone = embedded art, else the folder's
+     *  .cover.jpg. Loaded off the UI thread once per file; videos/streams normally have none. */
+    private void updateCover(PlayerService ps) {
+        if (desk) {
+            android.graphics.Bitmap a = com.termux.window.remote.RemoteService.comradeArt();
+            coverKey = "comrade";
+            holo.setBitmap(a);
+            return;
+        }
+        String p = ps == null || !ps.hasFile() ? null : ps.path();
+        if (p == null) { coverKey = null; holo.setBitmap(null); return; }
+        if (p.equals(coverKey)) return;
+        coverKey = p;
+        holo.setBitmap(null);
+        COVER_IO.execute(() -> {
+            android.graphics.Bitmap b = localCover(p);
+            h.post(() -> { if (p.equals(coverKey)) { holo.setBitmap(b); if (b != null && shown) burst(220); } });
+        });
+    }
+
+    private static android.graphics.Bitmap localCover(String p) {
+        if (!p.startsWith("/")) return null;               // fdclose://, smb://, http(s): no file to look at
+        try {
+            android.media.MediaMetadataRetriever m = new android.media.MediaMetadataRetriever();
+            try {
+                m.setDataSource(p);
+                byte[] pic = m.getEmbeddedPicture();
+                if (pic != null) return android.graphics.BitmapFactory.decodeByteArray(pic, 0, pic.length);
+            } finally { m.release(); }
+        } catch (Exception ignored) {}
+        java.io.File c = new java.io.File(new java.io.File(p).getParentFile(), ".cover.jpg");
+        return c.isFile() ? android.graphics.BitmapFactory.decodeFile(c.getPath()) : null;
     }
 
     private void updateDesk(com.termux.window.remote.RelayStatus.Snapshot cs) {

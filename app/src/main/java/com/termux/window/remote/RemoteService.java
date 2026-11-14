@@ -85,6 +85,12 @@ public class RemoteService extends Service {
     public static RelayStatus.Snapshot comradeNow() { return instance == null ? null : latest; }
     /** elapsedRealtime when {@link #comradeNow()} arrived (position extrapolation). */
     public static long comradeNowAt() { return latestAt; }
+    /** comrade's album art for what comradeNow() shows (null = none / not fetched yet). Main thread. */
+    public static Bitmap comradeArt() {
+        RemoteService r = instance; RelayStatus.Snapshot s = latest;
+        if (r == null || s == null || s.artHash == null || !s.artHash.equals(r.artFor)) return null;
+        return r.art;
+    }
     /** One relay action from the shelf ("mpris.next", "mpris.volume:mpv 40", ...). Any thread. */
     public static void comradeSend(String cmd) { RemoteService r = instance; if (r != null) r.send(cmd); }
 

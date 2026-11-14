@@ -402,3 +402,18 @@ in that same tab be the app specific one instead of the global volume?"
   (ConnectivityManager metered) = `format-sort=res:1080` (short side, so portrait shorts keep 1080x1920).
 - 0.19.0 / 1004 installed. Verified: shared youtu.be link -> yt-dlp 5 s -> AV1 + opus, mediacodec_embed; metered rule
   passed on mobile data. Not yet seen: a 4K source on Wi-Fi. Uncommitted.
+
+## 2026-11-14 — browser: folder covers (user request)
+Music copy on the phone (/sdcard/Music, 1,691 songs from the YouTube downloads, Artist/Album/Song) got covers: each
+song embeds its YouTube thumbnail cropped square (YT Music art tracks = the album art), each album folder gets a
+hidden `.cover.jpg` (dot = the gallery never indexes it). Browser (BrowseActivity.Covers): a folder shows its own
+.cover.jpg, else the first subfolder's in the browser's order (case-insensitive name, no dot folders) = an artist
+folder shows its first album. Decoded off the UI thread at 1/4 size, LruCache 8 MB. 0.19.1 / 1005 installed,
+verified on screen (artist rows with covers). Uncommitted.
+
+## 2026-11-14 — shelf: album cover as a teal hologram, red text (user request)
+skin/HoloCover: the cover centre-cropped behind the shelf content, teal monochrome at 45 %, scanlines, fading out
+toward the bottom (controls stay crisp), clipped to the CutPanel shape inside its red border. Title + time text red.
+Source: desktop mode = RemoteService's comrade card art; phone = embedded picture (MediaMetadataRetriever), else the
+folder's .cover.jpg; streams/fd/smb = none. 0.20.0 / 1006 installed; verified on screen in desktop mode (Firefox
+thumbnail as holo). Phone-song cover path not yet seen on screen. Uncommitted (with 0.19.1 browser covers).

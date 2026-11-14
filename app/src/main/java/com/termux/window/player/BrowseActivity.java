@@ -233,6 +233,7 @@ public class BrowseActivity extends Activity {
 
     private final class Row extends LinearLayout {
         final ImageView icon = new ImageView(getContext());
+        final int iconSmall = dp(24), iconCover = dp(44);
         final TextView name = new TextView(getContext());
         final ImageButton star, playAll;
         File file;
@@ -270,10 +271,31 @@ public class BrowseActivity extends Activity {
             file = f;
             name.setText(dir == null ? f.getPath().replaceFirst("^/sdcard/", "") : f.getName());
             boolean audio = !f.isDirectory() && isAudio(f);
-            icon.setImageResource(f.isDirectory() ? R.drawable.ic_folder : audio ? R.drawable.ic_music_note : R.drawable.ic_movie);
+            showIcon(f.isDirectory() ? R.drawable.ic_folder : audio ? R.drawable.ic_music_note : R.drawable.ic_movie);
+            // folder covers (user 2026-11-14): album folder = its .cover.jpg; artist folder = the first album's
+            if (f.isDirectory()) Covers.load(f, bmp -> { if (bmp != null && f.equals(file)) showCover(bmp); });
             name.setAlpha(f.exists() ? 1f : 0.4f);      // a favorite that was moved/deleted
             playAll.setVisibility(f.isDirectory() ? VISIBLE : GONE);
             bindStar();
+        }
+
+        private void showIcon(int res) {
+            icon.setImageResource(res);
+            icon.setImageTintList(ColorStateList.valueOf(PlayerControls.TEAL));
+            icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            sizeIcon(iconSmall);
+        }
+
+        private void showCover(android.graphics.Bitmap b) {
+            icon.setImageTintList(null);
+            icon.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            icon.setImageBitmap(b);
+            sizeIcon(iconCover);
+        }
+
+        private void sizeIcon(int px) {
+            LayoutParams lp = (LayoutParams) icon.getLayoutParams();
+            if (lp.width != px) { lp.width = lp.height = px; icon.setLayoutParams(lp); }
         }
 
         void bindStar() {
@@ -281,6 +303,51 @@ public class BrowseActivity extends Activity {
             star.setImageResource(on ? R.drawable.ic_star : R.drawable.ic_star_border);
             star.setImageTintList(ColorStateList.valueOf(on ? PlayerControls.TEAL : 0x80FFFFFF));
             star.setContentDescription(on ? "Unfavorite" : "Favorite");
+        }
+    }
+
+    /**
+     * Folder pictures, read off the UI thread and cached: <dir>/.cover.jpg (hidden, so the gallery never indexes
+     * it), else the first subfolder - in the browser's own order (name, case-insensitive, no dot folders) - that has
+     * one. So an artist folder shows its first album's cover.
+     */
+    static final class Covers {
+        interface Done { void on(android.graphics.Bitmap b); }
+        private static final android.util.LruCache<String, android.graphics.Bitmap> CACHE =
+                new android.util.LruCache<String, android.graphics.Bitmap>(8 << 20) {
+                    @Override protected int sizeOf(String k, android.graphics.Bitmap b) { return b.getByteCount(); }
+                };
+        private static final Set<String> NONE = java.util.Collections.synchronizedSet(new HashSet<>());
+        private static final java.util.concurrent.ExecutorService IO = java.util.concurrent.Executors.newFixedThreadPool(2);
+        private static final android.os.Handler MAIN = new android.os.Handler(android.os.Looper.getMainLooper());
+
+        static void load(File dir, Done d) {
+            String k = dir.getPath();
+            android.graphics.Bitmap hit = CACHE.get(k);
+            if (hit != null) { d.on(hit); return; }
+            if (NONE.contains(k)) return;
+            IO.execute(() -> {
+                android.graphics.Bitmap b = decode(find(dir));
+                if (b != null) CACHE.put(k, b); else NONE.add(k);
+                MAIN.post(() -> d.on(b));
+            });
+        }
+
+        static File find(File dir) {
+            File own = new File(dir, ".cover.jpg");
+            if (own.isFile()) return own;
+            File[] subs = dir.listFiles(f -> f.isDirectory() && !f.getName().startsWith("."));
+            if (subs == null) return null;
+            Arrays.sort(subs, (a, c) -> a.getName().compareToIgnoreCase(c.getName()));
+            for (File s : subs) { File c = new File(s, ".cover.jpg"); if (c.isFile()) return c; }
+            return null;
+        }
+
+        static android.graphics.Bitmap decode(File f) {
+            if (f == null) return null;
+            android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+            o.inSampleSize = 4;                       // 600 px covers -> 150 px, plenty for a 44 dp row icon
+            return android.graphics.BitmapFactory.decodeFile(f.getPath(), o);
         }
     }
 
