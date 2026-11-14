@@ -32,6 +32,10 @@ import com.termux.window.skin.CutPanel;
  * put up by the always-running RemoteService (boot), so the tab is there before the player opens and stays after the
  * music is closed — the browser button starts something. The player screen only binds itself for PiP/close routing.
  * Overlay refused -> the shelf goes inside the player screen while it is up. Main thread only.
+ * DESKTOP mode (user 2026-11-14): while comrade plays and the phone doesn't (nothing loaded, or paused while comrade
+ * plays), the shelf shows comrade's song (RemoteService's card status) and its buttons/seek/volume drive comrade
+ * through cybersyn-relay. Volume = the playing APP's own volume (phone mpv / the comrade player), never Android's
+ * global media volume (that stays on the hardware keys).
  */
 final class PlayerControls {
     static final int TEAL = 0xFF66FFE8;
@@ -57,7 +61,9 @@ final class PlayerControls {
     private final SeekBar seek;
     private final ImageButton playPause, pip, loop, shuffle;
     private final SeekBar volume;
-    private final android.media.AudioManager audio;
+    private boolean desk;                            // showing comrade's playback (see class doc)
+    private long volHoldUntil, volSentAt;            // after a drag: ignore stale comrade volume; send throttle
+    private final Runnable volFlush = () -> sendDeskVolume(true);
     private int loopMode;                            // 0 off, 1 playlist, 2 this file (reset per player start)
     private boolean shuffled;
     private final com.termux.window.fx.PanelFx fx;
@@ -101,9 +107,17 @@ final class PlayerControls {
         row.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout tr = new LinearLayout(c);                     // transport row
         tr.setGravity(Gravity.CENTER_VERTICAL);
-        ImageButton prev = button(c, R.drawable.ic_skip_previous, "Previous", 44, v -> { PlayerService ps = PlayerService.get(); if (ps != null) ps.prev(); poke(); });
+        ImageButton prev = button(c, R.drawable.ic_skip_previous, "Previous", 44, v -> {
+            if (desk) deskCmd("mpris.prev");
+            else { PlayerService ps = PlayerService.get(); if (ps != null) ps.prev(); }
+            poke();
+        });
         prev.setId(R.id.ctl_back10);
-        ImageButton next = button(c, R.drawable.ic_skip_next, "Next", 44, v -> { PlayerService ps = PlayerService.get(); if (ps != null) ps.next(); poke(); });
+        ImageButton next = button(c, R.drawable.ic_skip_next, "Next", 44, v -> {
+            if (desk) deskCmd("mpris.next");
+            else { PlayerService ps = PlayerService.get(); if (ps != null) ps.next(); }
+            poke();
+        });
         next.setId(R.id.ctl_fwd10);
         loop = button(c, R.drawable.ic_repeat, "Loop off", 44, v -> {
             loopMode = (loopMode + 1) % 3;                        // off -> playlist -> this file -> off
@@ -116,8 +130,9 @@ final class PlayerControls {
             showShuffle(); poke();
         });
         playPause = button(c, R.drawable.ic_pause, "Pause", 44, v -> {
-            PlayerService ps = PlayerService.get();
-            if (ps != null) ps.togglePause();
+            com.termux.window.remote.RelayStatus.Snapshot cs = com.termux.window.remote.RemoteService.comradeNow();
+            if (desk && cs != null) deskCmd(cs.playing ? "mpris.pause" : "mpris.play");
+            else { PlayerService ps = PlayerService.get(); if (ps != null) ps.togglePause(); }
             h.postDelayed(PlayerControls.this::update, 150);
             poke();
         });
@@ -177,8 +192,8 @@ final class PlayerControls {
             @Override public void onStartTrackingTouch(SeekBar s) { dragging = true; h.removeCallbacks(hide); }
             @Override public void onStopTrackingTouch(SeekBar s) {
                 dragging = false;
-                PlayerService ps = PlayerService.get();
-                if (ps != null) ps.seekAbsolute(s.getProgress() / 1000.0 * dur());
+                if (desk) deskCmd("mpris.position:" + Math.round(s.getProgress() / 1000.0 * dur()));
+                else { PlayerService ps = PlayerService.get(); if (ps != null) ps.seekAbsolute(s.getProgress() / 1000.0 * dur()); }
                 poke();
             }
         });
@@ -189,8 +204,7 @@ final class PlayerControls {
         time.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         time.setPadding(dp(c, 4), 0, 0, 0);
         shelf.addView(time);
-        // volume = the system media volume (same as the hardware keys)
-        audio = c.getSystemService(android.media.AudioManager.class);
+        // volume = the playing app's own volume 0..100 (phone mpv or the comrade player), not the global one
         LinearLayout vr = new LinearLayout(c);
         vr.setGravity(Gravity.CENTER_VERTICAL);
         android.widget.ImageView vi = new android.widget.ImageView(c);
@@ -198,17 +212,23 @@ final class PlayerControls {
         vi.setImageTintList(ColorStateList.valueOf(TEAL));
         vr.addView(vi, new LinearLayout.LayoutParams(dp(c, 22), dp(c, 22)));
         volume = new SeekBar(c);
-        volume.setContentDescription("Volume");
-        volume.setMax(audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC));
+        volume.setContentDescription("Player volume");
+        volume.setMax(100);
         volume.setProgressTintList(ColorStateList.valueOf(TEAL));
         volume.setThumbTintList(ColorStateList.valueOf(TEAL));
         volume.setProgressBackgroundTintList(ColorStateList.valueOf(0x5566FFE8));
         volume.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar s, int p, boolean user) {
-                if (user) audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, p, 0);
+                if (!user) return;
+                if (desk) sendDeskVolume(false);
+                else { PlayerService ps = PlayerService.get(); if (ps != null) ps.setVolume(p); }
             }
             @Override public void onStartTrackingTouch(SeekBar s) { dragging = true; h.removeCallbacks(hide); }
-            @Override public void onStopTrackingTouch(SeekBar s) { dragging = false; poke(); }
+            @Override public void onStopTrackingTouch(SeekBar s) {
+                dragging = false;
+                if (desk) sendDeskVolume(true);
+                poke();
+            }
         });
         vr.addView(volume, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         shelf.addView(vr, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -256,6 +276,33 @@ final class PlayerControls {
 
     private void open() { setShown(true); poke(); }
     void openFromEdge() { open(); }
+
+    /** A relay action for comrade's player; the card status catches up within ~2 s. */
+    private void deskCmd(String cmd) {
+        com.termux.window.remote.RemoteService.comradeSend(cmd);
+        h.postDelayed(this::update, 400);
+    }
+
+    /** Comrade player volume from the slider: at most every 150 ms while dragging (each one is a playerctl run on
+     *  comrade), the final value always; then the slider ignores the older relay value for 4 s. */
+    private void sendDeskVolume(boolean now) {
+        h.removeCallbacks(volFlush);
+        volHoldUntil = android.os.SystemClock.elapsedRealtime() + 4000;
+        long t = android.os.SystemClock.elapsedRealtime();
+        if (!now && t - volSentAt < 150) { h.postDelayed(volFlush, 150 - (t - volSentAt)); return; }
+        com.termux.window.remote.RelayStatus.Snapshot cs = com.termux.window.remote.RemoteService.comradeNow();
+        if (cs == null || cs.name == null) return;
+        volSentAt = t;
+        com.termux.window.remote.RemoteService.comradeSend("mpris.volume:" + cs.name + " " + volume.getProgress());
+    }
+
+    /** Comrade's position now: the last status + the time since (while it plays). */
+    private static double deskPos(com.termux.window.remote.RelayStatus.Snapshot cs) {
+        long ms = cs.posMs;
+        if (cs.playing) ms += android.os.SystemClock.elapsedRealtime() - com.termux.window.remote.RemoteService.comradeNowAt();
+        if (cs.lengthMs > 0) ms = Math.min(ms, cs.lengthMs);
+        return ms / 1000.0;
+    }
 
     private void showLoop() {
         loop.setImageResource(loopMode == 2 ? R.drawable.ic_repeat_one : R.drawable.ic_repeat);
@@ -381,15 +428,32 @@ final class PlayerControls {
         if (shown && !keepOut()) h.postDelayed(hide, HIDE_MS);
     }
 
-    private double dur() { PlayerService ps = PlayerService.get(); return ps == null ? 0 : ps.duration(); }
+    private double dur() {
+        if (desk) {
+            com.termux.window.remote.RelayStatus.Snapshot cs = com.termux.window.remote.RemoteService.comradeNow();
+            return cs == null ? 0 : cs.lengthMs / 1000.0;
+        }
+        PlayerService ps = PlayerService.get(); return ps == null ? 0 : ps.duration();
+    }
 
     private void update() {
-        if (!dragging) {
-            int vol = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC);
-            if (vol != volume.getProgress()) volume.setProgress(vol);
-        }
         PlayerService ps = PlayerService.get();
         boolean has = ps != null && ps.hasFile();
+        com.termux.window.remote.RelayStatus.Snapshot cs = com.termux.window.remote.RemoteService.comradeNow();
+        // desktop when the phone has nothing, or is paused while comrade plays
+        boolean dk = cs != null && (!has || (ps.isPaused() && cs.playing));
+        if (dk != desk) {
+            desk = dk;
+            int sideBtns = dk ? View.GONE : View.VISIBLE;       // loop/shuffle are the phone player's
+            loop.setVisibility(sideBtns); shuffle.setVisibility(sideBtns);
+            volHoldUntil = 0; lastPaused = null;
+        }
+        if (desk) { updateDesk(cs); return; }
+        if (!dragging && has) {
+            int vol = ps.volume();
+            if (vol != volume.getProgress()) volume.setProgress(vol);
+        }
+        if (volume.isEnabled() != has) { volume.setEnabled(has); volume.setAlpha(has ? 1f : 0.35f); }
         if (playPause.isEnabled() != has) { playPause.setEnabled(has); playPause.setAlpha(has ? 1f : 0.35f); }
         boolean pipOk = has && ps.videoAspect() > 0;
         if ((pip.getVisibility() == View.VISIBLE) != pipOk) pip.setVisibility(pipOk ? View.VISIBLE : View.GONE);
@@ -411,6 +475,34 @@ final class PlayerControls {
         }
         double d = ps.duration(), p = ps.position();
         if (seek.isEnabled() != d > 0) seek.setEnabled(d > 0);
+        if (!dragging) {
+            int pr = d > 0 ? (int) Math.round(p / d * 1000) : 0;
+            if (pr != seek.getProgress()) seek.setProgress(pr);
+            showTime(p);
+        }
+        if (keepOut()) h.removeCallbacks(hide);
+        else if (shown && !h.hasCallbacks(hide)) h.postDelayed(hide, HIDE_MS);
+    }
+
+    private void updateDesk(com.termux.window.remote.RelayStatus.Snapshot cs) {
+        if (!playPause.isEnabled()) { playPause.setEnabled(true); playPause.setAlpha(1f); }
+        if (pip.getVisibility() != View.GONE) pip.setVisibility(View.GONE);
+        String tt = cs.title == null ? "comrade" : cs.title;
+        if (cs.artist != null && !cs.artist.isEmpty()) tt = tt + " · " + cs.artist;
+        if (!tt.contentEquals(title.getText())) title.setText(tt);
+        boolean paused = !cs.playing;
+        if (lastPaused == null || lastPaused != paused) {
+            lastPaused = paused;
+            playPause.setImageResource(paused ? R.drawable.ic_play : R.drawable.ic_pause);
+            playPause.setContentDescription(paused ? "Play on comrade" : "Pause on comrade");
+        }
+        boolean vOk = cs.volume >= 0 && cs.name != null;
+        if (volume.isEnabled() != vOk) { volume.setEnabled(vOk); volume.setAlpha(vOk ? 1f : 0.35f); }
+        if (vOk && !dragging && android.os.SystemClock.elapsedRealtime() > volHoldUntil
+                && cs.volume != volume.getProgress()) volume.setProgress(Math.min(100, cs.volume));
+        double d = cs.lengthMs / 1000.0, p = deskPos(cs);
+        boolean sk = d > 0 && cs.canSeek;
+        if (seek.isEnabled() != sk) seek.setEnabled(sk);
         if (!dragging) {
             int pr = d > 0 ? (int) Math.round(p / d * 1000) : 0;
             if (pr != seek.getProgress()) seek.setProgress(pr);

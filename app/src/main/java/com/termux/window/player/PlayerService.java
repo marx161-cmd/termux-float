@@ -67,6 +67,7 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
     private volatile String artist;
     private volatile double duration;
     private volatile boolean eof, idle;          // file finished (keep-open) / nothing loaded
+    private volatile double volume = 100;        // mpv's own volume (the shelf slider), not Android's media volume
     private volatile double timePos;             // observed: the UI never reads mpv synchronously (ANR 2026-11-08)
     // HDR auto-switch (user 2026-11-08: OK without mpv subtitles/OSD): PQ/HLG video -> mediacodec_embed = 10-bit
     // straight to the display; every new file starts on baseVo again
@@ -173,6 +174,7 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         MpvBridge.observe("eof-reached", MpvBridge.FORMAT_FLAG);
         MpvBridge.observe("video-params/gamma", MpvBridge.FORMAT_STRING);
         MpvBridge.observe("idle-active", MpvBridge.FORMAT_FLAG);
+        MpvBridge.observe("volume", MpvBridge.FORMAT_DOUBLE);
         com.termux.window.MediaKeys.setLocalListener(new com.termux.window.MediaKeys.Listener() {
             @Override public void onOwnerChanged(com.termux.window.MediaKeys.Owner o) {
                 if (session != null) session.setActive(o != com.termux.window.MediaKeys.Owner.COMRADE);
@@ -355,6 +357,9 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
     String title() { return title; }
     double duration() { return duration; }
     double position() { return live() ? timePos : 0; }
+    /** mpv's own volume 0..100 (user 2026-11-14: the shelf shows the player's volume, not the global one). */
+    int volume() { return (int) Math.round(volume); }
+    void setVolume(int v) { if (live()) { volume = v; MpvBridge.setPropertyAsync("volume", String.valueOf(v)); } }
     void togglePause() { if (live()) MpvBridge.commandAsync(new String[]{"cycle", "pause"}); }
     void seekRelative(double s) { if (live()) MpvBridge.commandAsync(new String[]{"seek", String.valueOf(s), "relative"}); }
     /** Scrub gesture: fast keyframe seeks while dragging, one exact seek on release. */
@@ -527,6 +532,7 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         else if ("duration".equals(name)) { duration = num(value); main.post(this::refresh); }
         else if ("metadata/by-key/artist".equals(name)) { artist = value; main.post(this::refresh); }
         else if ("eof-reached".equals(name)) { eof = "yes".equals(value); main.post(this::refresh); }
+        else if ("volume".equals(name)) volume = num(value);
         else if ("idle-active".equals(name)) { idle = "yes".equals(value); main.post(this::refresh); }
         else if ("video-params/gamma".equals(name) && hdrAuto && ("pq".equals(value) || "hlg".equals(value)))
             main.post(() -> { if (live()) { Log.i(TAG, "HDR (" + value + ") -> mediacodec_embed"); switchVoClean("mediacodec_embed"); } });

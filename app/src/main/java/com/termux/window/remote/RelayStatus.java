@@ -7,6 +7,8 @@ import org.json.JSONObject;
 public final class RelayStatus {
     public static final class Snapshot {
         public String title, artist, album, artHash;
+        public String name;                    // MPRIS player name on comrade ("mpv", "firefox.instance_...")
+        public int volume = -1;                // that player's own volume 0..100, -1 = not reported
         public long lengthMs, posMs;
         public boolean playing, canPlay, canPause, canSeek, canNext, canPrev;
         public Boolean thumbUp, thumbDown;     // null = not offered (only local file:// tracks on comrade)
@@ -31,6 +33,8 @@ public final class RelayStatus {
             for (int i = 0; i < players.length(); i++)
                 if (players.getJSONObject(i).optBoolean("is_playing", false)) { p = players.getJSONObject(i); break; }
             Snapshot s = new Snapshot();
+            s.name = str(p, "name");
+            s.volume = p.has("volume") ? p.optInt("volume", -1) : -1;
             s.title = str(p, "title");
             s.artist = str(p, "artist");
             s.album = str(p, "album");

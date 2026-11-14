@@ -374,3 +374,16 @@ think there is much use in having it jump over"). Library access wanted, incl. p
   insert-next + playlist-play-index); systemd user PATH lacks ~/.local/bin (absolute mpv path); bridge waits for
   playlist-pos >= 0 after a start. JVM MusicDataTest 8/8, RelayStatusTest 7/7. smb paths with spaces work raw and
   percent-encoded; the app encodes per segment. Not yet seen on screen: ComradeActivity layout, drag/swipe, popups.
+
+## 2026-11-14 — shelf: desktop song + per-app volume (user request)
+User: "when playing stuff from the desktop, the little shelf doesn't display the song playing" and "can the volume
+in that same tab be the app specific one instead of the global volume?"
+- Shelf DESKTOP mode: when the phone has nothing loaded, or is paused while comrade plays, the shelf shows comrade's
+  song (title · artist, position, length) from RemoteService's card status; prev/next/play-pause/seek go to
+  cybersyn-relay (`mpris.*`). Loop/shuffle hide (they belong to the phone player); PiP hides.
+- Volume slider = the playing app's OWN volume 0..100: phone mpv `volume` property, or the comrade player's MPRIS
+  volume via `mpris.volume:<player name> <0-100>` (relay already supported it; status carries `name` + `volume`).
+  Throttled to one send per 150 ms while dragging, final value always. Android's media volume stays on the keys.
+- No desktop changes. Built + installed 0.18.1 / 1003; unit tests green (RelayStatusTest +1); relay volume round
+  trip verified on comrade (mpv 100 -> 63 -> 100, firefox untouched). Uncommitted; on-screen check pending
+  (user away, no UI popped).

@@ -77,6 +77,16 @@ public class RemoteService extends Service {
     private final Runnable staleCheck = () -> { Log.i(TAG, "remote: no status for 30 s -> card gone"); show(null); };
 
     private static RemoteService instance;
+    // the latest comrade status for the controls shelf (main thread): every status, position included
+    private static RelayStatus.Snapshot latest;
+    private static long latestAt;
+
+    /** What comrade plays right now (null = no card), as the comrade card shows it. Main thread. */
+    public static RelayStatus.Snapshot comradeNow() { return instance == null ? null : latest; }
+    /** elapsedRealtime when {@link #comradeNow()} arrived (position extrapolation). */
+    public static long comradeNowAt() { return latestAt; }
+    /** One relay action from the shelf ("mpris.next", "mpris.volume:mpv 40", ...). Any thread. */
+    public static void comradeSend(String cmd) { RemoteService r = instance; if (r != null) r.send(cmd); }
 
     @Override public IBinder onBind(Intent i) { return null; }
 
@@ -209,6 +219,7 @@ public class RemoteService extends Service {
         String c = s == null ? "none" : (s.playing ? "playing" : "paused");
         if (!c.equals(card)) { card = c; net.post(this::writeStatus); }
         com.termux.window.MediaKeys.comrade(s != null, s != null && s.playing);
+        latest = s; latestAt = SystemClock.elapsedRealtime();
         if (s == null) {
             shown = null;
             if (session != null) { session.setActive(false); session.release(); session = null; }

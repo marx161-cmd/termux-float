@@ -62,4 +62,12 @@ public class RelayStatusTest {
         String c = "{\"players\":[{\"title\":\"t\",\"is_playing\":false,\"position_ms\":2000}]}";
         assertFalse(RelayStatus.parse(a).sameShownAs(RelayStatus.parse(c)));
     }
+
+    @Test public void playerNameAndOwnVolume() {
+        String j = "{\"players\":[{\"name\":\"firefox.instance_1\",\"title\":\"f\",\"volume\":100},{\"name\":\"mpv\",\"title\":\"m\",\"is_playing\":true,\"volume\":42}]}";
+        RelayStatus.Snapshot s = RelayStatus.parse(j);
+        assertEquals("mpv", s.name);
+        assertEquals(42, s.volume);
+        assertEquals(-1, RelayStatus.parse("{\"players\":[{\"title\":\"t\"}]}").volume);
+    }
 }
