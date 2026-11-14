@@ -18,6 +18,15 @@ public class OpenActivity extends Activity {
         super.onCreate(b);
         Uri uri = getIntent().getData();
         String target = null;
+        if (Intent.ACTION_SEND.equals(getIntent().getAction())) {
+            // shared text (YouTube's "Share", a browser page): the first http(s) link in it -> mpv + yt-dlp
+            CharSequence text = getIntent().getCharSequenceExtra(Intent.EXTRA_TEXT);
+            java.util.regex.Matcher m = text == null ? null
+                    : java.util.regex.Pattern.compile("https?://[^\\s<>\"]+").matcher(text);
+            if (m != null && m.find()) target = m.group();
+            else android.widget.Toast.makeText(this, "Float: no link in the shared text", android.widget.Toast.LENGTH_SHORT).show();
+            uri = null;
+        }
         if (uri != null) {
             if ("content".equals(uri.getScheme())) {
                 try {

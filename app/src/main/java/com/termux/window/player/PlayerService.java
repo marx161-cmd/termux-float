@@ -137,6 +137,16 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         baseVo = orDefault(i.getStringExtra("vo"), DEFAULT_VO);
         hdrAuto = !"off".equals(i.getStringExtra("hdr"));
         MpvBridge.setVo(baseVo);
+        // the user's own mpv config folder (2026-11-14): mpv.conf, scripts/ (Lua), script-opts/ - Float's own, not
+        // the terminal mpv's, so terminal settings (vo ...) can't break the player
+        String cfg = FloatMpvConfig.ensure();
+        if (cfg != null) {
+            opt("config", "yes");
+            opt("config-dir", cfg);
+        }
+        // web links: an explicit format, else the ytdl hook sees vid=no (set below until a surface exists) and fetches
+        // AUDIO ONLY. mpv.conf (read at initialize) may override it.
+        opt("ytdl-format", "bv*+ba/b");
         opt("vo", "null");                 // the real vo is set when a surface attaches
         opt("hwdec", orDefault(i.getStringExtra("hwdec"), DEFAULT_HWDEC));
         opt("gpu-context", "android");
@@ -202,6 +212,7 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
 
     private void play(String uri) {
         Log.i(TAG, "loadfile " + uri);
+        if (uri.startsWith("http://") || uri.startsWith("https://")) webQuality();
         screenForNextLoad = true;
         MpvBridge.commandAsync(new String[]{"loadfile", uri, "replace"});
         MpvBridge.setPropertyAsync("pause", "no");
@@ -635,6 +646,20 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         if (session != null) style.setMediaSession(session.token());
         return b.setSmallIcon(R.drawable.ic_foreground).setContentTitle(title).setContentText(artist)
                 .setOngoing(true).setContentIntent(show).setStyle(style).setVisibility(Notification.VISIBILITY_PUBLIC).build();
+    }
+
+    /**
+     * Web video quality (user 2026-11-14): yt-dlp picks ONE stream at load (no adaptive switching). Wi-Fi = the best
+     * there is (4K downscaled looks crisper: more bitrate, full chroma); metered (mobile data) = 1080p by the SHORT
+     * side (so portrait shorts get 1080x1920 too). Decided per link from the network at that moment.
+     */
+    private void webQuality() {
+        boolean metered = true;
+        try { metered = getSystemService(android.net.ConnectivityManager.class).isActiveNetworkMetered(); }
+        catch (RuntimeException e) { Log.w(TAG, "metered? " + e); }
+        if (metered) MpvBridge.commandAsync(new String[]{"change-list", "ytdl-raw-options", "append", "format-sort=res:1080"});
+        else MpvBridge.commandAsync(new String[]{"change-list", "ytdl-raw-options", "remove", "format-sort"});
+        Log.i(TAG, "web video: " + (metered ? "metered -> <= 1080p" : "unmetered -> best"));
     }
 
     private static void opt(String k, String v) {

@@ -387,3 +387,18 @@ in that same tab be the app specific one instead of the global volume?"
 - No desktop changes. Built + installed 0.18.1 / 1003; unit tests green (RelayStatusTest +1); relay volume round
   trip verified on comrade (mpv 100 -> 63 -> 100, firefox untouched). Uncommitted; on-screen check pending
   (user away, no UI popped).
+
+## 2026-11-14 — share web links to the player + own mpv config folder (user request)
+- Share sheet: OpenActivity takes ACTION_SEND text/plain, plays the first http(s) link in the text through mpv's
+  built-in ytdl hook (YouTube & everything yt-dlp knows). No http VIEW filter (would hijack browser links).
+- Config folder `~/.config/float-mpv/` (Termux home, editable from Termux): mpv.conf (seeded once, comments only),
+  scripts/ (Lua, verified loading), script-opts/. Float's own, NOT the terminal's ~/.config/mpv (terminal vo etc.
+  must not break the player). mpv.conf is read at initialize and can override Float's options.
+- yt-dlp: mpv's hook looks for `yt-dlp` in the config folder first -> Float rewrites a wrapper there at every start
+  (Termux PATH for deno/node JS challenges, HOME, TMPDIR). Float's process has no Termux PATH, so plain lookup fails.
+- `ytdl-format=bv*+ba/b` set by Float: otherwise the hook sees vid=no (Float's surface-less start) and fetches audio only.
+- Quality (user): yt-dlp picks one stream at load (no adaptive). Wi-Fi = best (user: higher-res sources look crisper
+  even downscaled - true: bitrate + full chroma; screen is 2856 px wide so 4K is the first step above). Mobile data
+  (ConnectivityManager metered) = `format-sort=res:1080` (short side, so portrait shorts keep 1080x1920).
+- 0.19.0 / 1004 installed. Verified: shared youtu.be link -> yt-dlp 5 s -> AV1 + opus, mediacodec_embed; metered rule
+  passed on mobile data. Not yet seen: a 4K source on Wi-Fi. Uncommitted.
