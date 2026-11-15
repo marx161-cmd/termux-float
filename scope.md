@@ -417,3 +417,40 @@ toward the bottom (controls stay crisp), clipped to the CutPanel shape inside it
 Source: desktop mode = RemoteService's comrade card art; phone = embedded picture (MediaMetadataRetriever), else the
 folder's .cover.jpg; streams/fd/smb = none. 0.20.0 / 1006 installed; verified on screen in desktop mode (Firefox
 thumbnail as holo). Phone-song cover path not yet seen on screen. Uncommitted (with 0.19.1 browser covers).
+
+## 2026-11-14 — YouTube Music (step 1) + yazi music remote (user requests)
+- YouTube Music: login = LibreWolf's YouTube cookies, pushed daily from comrade (`~/bin/ytm-cookies-push`,
+  ytm-cookies-push.timer) to `~/.config/float-mpv/youtube-cookies.txt` (mode 600). Phone Firefox has a login too but
+  the user wants LibreWolf's (used naturally). Browsing = ytmusicapi 1.12.3 in Termux python via assets/ytm.py
+  (copied to the config folder each start; browser auth needs an "authorization: SAPISIDHASH" placeholder header).
+  Verified: 31 library playlists + Liked Music tracks. YtmActivity (shelf ring-play button): playlists -> songs, tap =
+  play + queue the rest, AUDIO ONLY (per-file mpv option ytdl-format=bestaudio/best); yt-dlp wrapper adds --cookies.
+  0.21.0 installed; the screen itself not yet seen on the phone (am start from adb did not bring it up).
+- yazi (already installed 2026-10-30 with the kitty work) as a touch music remote: termux/ in this repo (floatctl,
+  yazi config, music-cover plugin). Verified in the lab tmux with synthetic taps: tap highlights + cover preview, tap
+  again enters / plays (Float played BAWRS.opus with the album queued).
+- 2026-11-14 later, user: "browse properly, suggest tracks, new releases of stuff I follow" (no yazi mirror):
+  ytm.py now: home (YT Music's personal sections: Listen again, Quick picks, Albums for you ...), new (every followed
+  artist's albums/singles of this + last year; 325 artists = 1,485 releases in 34 s), library, search (songs/albums/
+  artists/playlists), album, artist (top songs, albums, singles, videos, fans also like), playlist; one normalised
+  item list. YtmActivity rewritten: tabs Home / New / Library / Search, album/artist/playlist pages with a back stack,
+  tap a song = play + queue the rest of its section (audio only); "New" cached 6 h (⟳ forces). 0.22.0 installed.
+  COOKIE ROTATION: YouTube rotates the login cookies of an open LibreWolf tab every few minutes; a 26 min old copy
+  was already logged out (library empty, generic home) -> ytm-cookies-push every 15 min (user had asked daily).
+- 2026-11-14 late: user clarified the yazi wish = YouTube Music suggestions + new releases IN YAZI, no playlists
+  (the overlay has those). Built termux/ytm-sync (~/ytm tree, 38 s incl. the 325-artist scan), floatctl ytm (audio
+  only), music-cover YT covers, cd hook fills albums on first visit + hourly refresh, `music` = hub (Local + YouTube
+  Music). Verified in the lab tmux with synthetic taps: hub -> New releases -> 2026 -> Dead Poet Society - Monarch
+  filled 12 stubs on entry; double-tap played "Hollywood On Fire" (opus, no video track, 12 queued).
+
+## 2026-11-15 — 0.23.0: source tabs + desk volume knob (user: "works like a charm")
+- Shelf: the Local / AMD / YT buttons are TABS (selected bright, others dimmed) that switch what the shelf shows and
+  drives; a new open-in-full button opens the selected one full screen (BrowseActivity / ComradeActivity / YtmActivity).
+  On slide-out autoTab(): phone playing -> Local, else comrade playing -> AMD, else the last tab. Desk mode = the AMD tab
+  (was: automatic when the phone was idle / paused while comrade played).
+- AMD tab slider = DESK VOLUME: the Oppo sender's capture level (pavucontrol's Recording slider for oppo-usb-audio's
+  ffmpeg), not mpv's volume -- EasyEffects' AutoGain undid mpv volume changes. Works with nothing playing on comrade
+  ("comrade · nothing playing", knob still live). Owner on comrade: ~/bin/music-queue-bridge, retained
+  cybersyn/comrade/music/desk_volume {"v","ok"} + cmd {"op":"desk_volume","v":N}; the stream is found by
+  oppo-usb-audio.service's cgroup pids (a second ffmpeg 'record' stream exists). RemoteService subscribes + publishes.
+- Verified: bridge set 82 -> 70 -> 82 % end to end; 0.23.0 / 1009 installed, user tested on the phone.

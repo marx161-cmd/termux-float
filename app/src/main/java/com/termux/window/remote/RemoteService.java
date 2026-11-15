@@ -94,6 +94,18 @@ public class RemoteService extends Service {
     /** One relay action from the shelf ("mpris.next", "mpris.volume:mpv 40", ...). Any thread. */
     public static void comradeSend(String cmd) { RemoteService r = instance; if (r != null) r.send(cmd); }
 
+    // DESK VOLUME (2026-11-15, user: the AMD tab's slider = the Oppo sender's capture level, pavucontrol's Recording
+    // slider; works whether or not comrade's mpv plays). comrade's music-queue-bridge owns it:
+    // <prefix>/comrade/music/desk_volume (retained {"v","ok"}) and the cmd {"op":"desk_volume","v":N}.
+    private static volatile int deskVol = -1;
+    /** The Oppo sender's capture level 0..100 on comrade, -1 = unknown / the sender is not running. Any thread. */
+    public static int deskVolume() { return instance == null ? -1 : deskVol; }
+    /** Set the Oppo sender's capture level on comrade (0..100). Any thread. */
+    public static void deskVolumeSet(int v) {
+        RemoteService r = instance;
+        if (r != null) r.publish("/comrade/music/cmd", "{\"op\":\"desk_volume\",\"v\":" + Math.max(0, Math.min(100, v)) + "}");
+    }
+
     @Override public IBinder onBind(Intent i) { return null; }
 
     @Override public void onCreate() {
@@ -164,6 +176,13 @@ public class RemoteService extends Service {
                     net.post(() -> retry(gen));
                 }
                 @Override public void messageArrived(String topic, MqttMessage m) {
+                    if (topic.endsWith("/comrade/music/desk_volume")) {
+                        try {
+                            org.json.JSONObject j = new org.json.JSONObject(new String(m.getPayload()));
+                            deskVol = j.optBoolean("ok", false) ? j.optInt("v", -1) : -1;
+                        } catch (Exception e) { deskVol = -1; }
+                        return;
+                    }
                     RelayStatus.Snapshot s = RelayStatus.parse(new String(m.getPayload()));
                     boolean retained = m.isRetained();
                     // the relay publishes retained and goes silent when comrade has no player: a retained message
@@ -174,6 +193,7 @@ public class RemoteService extends Service {
             });
             c.connect(o);
             c.subscribe(prefix + "/comrade/media/status", 0);
+            c.subscribe(prefix + "/comrade/music/desk_volume", 0);
             client = c;
             backoff = 5000;
             Log.i(TAG, "remote: connected");
@@ -199,6 +219,16 @@ public class RemoteService extends Service {
         if (c == null) return;
         try { if (c.isConnected()) c.disconnect(1000); } catch (Exception ignored) {}
         try { c.close(); } catch (Exception ignored) {}
+    }
+
+    /** Publish a payload to <prefix><sub> (any thread). */
+    void publish(String sub, String payload) {
+        net.post(() -> {
+            MqttClient c = client;
+            if (c == null || !c.isConnected()) { Log.w(TAG, "remote: not connected, dropped " + payload); return; }
+            try { c.publish(prefix + sub, payload.getBytes(), 0, false); Log.i(TAG, "remote: sent " + sub + " " + payload); }
+            catch (Exception e) { Log.w(TAG, "remote: publish failed: " + e); }
+        });
     }
 
     /** Publish one relay action (any thread). */

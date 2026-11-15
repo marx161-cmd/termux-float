@@ -62,6 +62,11 @@ final class PlayerControls {
     private final ImageButton playPause, pip, loop, shuffle;
     private final SeekBar volume;
     private boolean desk;                            // showing comrade's playback (see class doc)
+    // SOURCE TABS (2026-11-15, user): Local / AMD / YT switch what the shelf shows + drives; the extra full button opens
+    // the selected one full screen (Browse / Comrade / YouTube Music). AMD = comrade's song + the DESK VOLUME knob.
+    private static final int T_LOCAL = 0, T_AMD = 1, T_YT = 2;
+    private int sel = T_LOCAL;
+    private final ImageButton[] srcTabs = new ImageButton[3];
     // album cover as a teal hologram behind the shelf (user 2026-11-14)
     private final com.termux.window.skin.HoloCover holo;
     private String coverKey;
@@ -148,21 +153,26 @@ final class PlayerControls {
         tr.addView(loop); tr.addView(shuffle);
         shelf.addView(tr, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         showLoop(); showShuffle();
-        ImageButton browse = button(c, R.drawable.ic_folder_open, "Browse", 44, v -> {
-            setShown(false);
-            v.getContext().startActivity(new android.content.Intent(v.getContext(), BrowseActivity.class)
-                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
-        });
+        ImageButton browse = button(c, R.drawable.ic_folder_open, "Local", 44, v -> selectTab(T_LOCAL));
         browse.setId(R.id.ctl_browse);
         row.addView(browse);
         // comrade mode (scope 2026-11-13): the desktop's queue + library
-        ImageButton comrade = button(c, R.drawable.ic_comrade, "Comrade music", 44, v -> {
-            setShown(false);
-            v.getContext().startActivity(new android.content.Intent(v.getContext(), ComradeActivity.class)
-                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
-        });
+        ImageButton comrade = button(c, R.drawable.ic_comrade, "Comrade (AMD)", 44, v -> selectTab(T_AMD));
         comrade.setId(R.id.ctl_comrade);
         row.addView(comrade);
+        // YouTube Music (scope 2026-11-14): the user's library, played on the phone
+        ImageButton ytm = button(c, R.drawable.ic_ytm, "YouTube Music", 44, v -> selectTab(T_YT));
+        row.addView(ytm);
+        srcTabs[T_LOCAL] = browse; srcTabs[T_AMD] = comrade; srcTabs[T_YT] = ytm;
+        // the selected tab, full screen
+        ImageButton full = button(c, R.drawable.ic_open_in_full, "Open full screen", 44, v -> {
+            setShown(false);
+            Class<?> a = sel == T_AMD ? ComradeActivity.class : sel == T_YT ? YtmActivity.class : BrowseActivity.class;
+            v.getContext().startActivity(new android.content.Intent(v.getContext(), a)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+        });
+        row.addView(full);
+        showTabs();
         // in the player: shrink into PiP; elsewhere (audio only / PiP): bring the player screen up
         // video up: native PiP (as before); video hidden (audio only): bring the video back
         pip = button(c, R.drawable.ic_pip, "Picture in picture", 44, v -> {
@@ -296,10 +306,33 @@ final class PlayerControls {
         volHoldUntil = android.os.SystemClock.elapsedRealtime() + 4000;
         long t = android.os.SystemClock.elapsedRealtime();
         if (!now && t - volSentAt < 150) { h.postDelayed(volFlush, 150 - (t - volSentAt)); return; }
-        com.termux.window.remote.RelayStatus.Snapshot cs = com.termux.window.remote.RemoteService.comradeNow();
-        if (cs == null || cs.name == null) return;
         volSentAt = t;
-        com.termux.window.remote.RemoteService.comradeSend("mpris.volume:" + cs.name + " " + volume.getProgress());
+        // 2026-11-15: the DESK volume (the Oppo sender's capture level), not the player's -- EasyEffects' AutoGain undid
+        // mpv volume changes; this one sits after EasyEffects and works with no player at all
+        com.termux.window.remote.RemoteService.deskVolumeSet(volume.getProgress());
+    }
+
+    /** Pick the shelf's source tab (Local / AMD / YT). */
+    private void selectTab(int t) {
+        if (t == sel) { poke(); return; }
+        sel = t;
+        showTabs();
+        update();
+        poke();
+    }
+
+    private void showTabs() {
+        for (int i = 0; i < srcTabs.length; i++) if (srcTabs[i] != null) srcTabs[i].setAlpha(i == sel ? 1f : 0.4f);
+    }
+
+    /** On slide-out: show what plays -- the phone if it plays, else comrade if it plays, else the last tab. */
+    private void autoTab() {
+        PlayerService ps = PlayerService.get();
+        boolean phone = ps != null && ps.hasFile() && !ps.isPaused();
+        com.termux.window.remote.RelayStatus.Snapshot cs = com.termux.window.remote.RemoteService.comradeNow();
+        if (phone && sel == T_AMD) sel = T_LOCAL;
+        else if (!phone && cs != null && cs.playing) sel = T_AMD;
+        showTabs();
     }
 
     /** Comrade's position now: the last status + the time since (while it plays). */
@@ -407,7 +440,7 @@ final class PlayerControls {
         h.removeCallbacks(hide);
         if (s == shown) return;
         shown = s;
-        if (s) { start(); update(); } else stop();
+        if (s) { autoTab(); start(); update(); } else stop();
         tab.setText("‹");
         tab.animate().alpha(s ? 1f : 0f).setDuration(SLIDE_MS).start();
         float w = shelf.getLayoutParams().width;
@@ -446,8 +479,9 @@ final class PlayerControls {
         PlayerService ps = PlayerService.get();
         boolean has = ps != null && ps.hasFile();
         com.termux.window.remote.RelayStatus.Snapshot cs = com.termux.window.remote.RemoteService.comradeNow();
-        // desktop when the phone has nothing, or is paused while comrade plays
-        boolean dk = cs != null && (!has || (ps.isPaused() && cs.playing));
+        // desktop = the AMD tab (2026-11-15; before: auto when the phone had nothing / was paused while comrade played --
+        // that choice is now autoTab() on slide-out)
+        boolean dk = sel == T_AMD;
         if (dk != desk) {
             desk = dk;
             int sideBtns = dk ? View.GONE : View.VISIBLE;       // loop/shuffle are the phone player's
@@ -526,8 +560,24 @@ final class PlayerControls {
     }
 
     private void updateDesk(com.termux.window.remote.RelayStatus.Snapshot cs) {
-        if (!playPause.isEnabled()) { playPause.setEnabled(true); playPause.setAlpha(1f); }
         if (pip.getVisibility() != View.GONE) pip.setVisibility(View.GONE);
+        // the knob first: it works whether or not comrade plays anything
+        int dv = com.termux.window.remote.RemoteService.deskVolume();
+        boolean vOk = dv >= 0;
+        if (volume.isEnabled() != vOk) { volume.setEnabled(vOk); volume.setAlpha(vOk ? 1f : 0.35f); }
+        if (vOk && !dragging && android.os.SystemClock.elapsedRealtime() > volHoldUntil
+                && dv != volume.getProgress()) volume.setProgress(Math.min(100, dv));
+        if (cs == null) {                                        // comrade plays nothing: the knob still works
+            if (playPause.isEnabled()) { playPause.setEnabled(false); playPause.setAlpha(0.35f); }
+            if (!"comrade · nothing playing".contentEquals(title.getText())) title.setText("comrade · nothing playing");
+            if (seek.isEnabled()) seek.setEnabled(false);
+            if (!dragging && seek.getProgress() != 0) seek.setProgress(0);
+            if (time.length() > 0) time.setText("");
+            if (keepOut()) h.removeCallbacks(hide);
+            else if (shown && !h.hasCallbacks(hide)) h.postDelayed(hide, HIDE_MS);
+            return;
+        }
+        if (!playPause.isEnabled()) { playPause.setEnabled(true); playPause.setAlpha(1f); }
         String tt = cs.title == null ? "comrade" : cs.title;
         if (cs.artist != null && !cs.artist.isEmpty()) tt = tt + " · " + cs.artist;
         if (!tt.contentEquals(title.getText())) title.setText(tt);
@@ -537,10 +587,6 @@ final class PlayerControls {
             playPause.setImageResource(paused ? R.drawable.ic_play : R.drawable.ic_pause);
             playPause.setContentDescription(paused ? "Play on comrade" : "Pause on comrade");
         }
-        boolean vOk = cs.volume >= 0 && cs.name != null;
-        if (volume.isEnabled() != vOk) { volume.setEnabled(vOk); volume.setAlpha(vOk ? 1f : 0.35f); }
-        if (vOk && !dragging && android.os.SystemClock.elapsedRealtime() > volHoldUntil
-                && cs.volume != volume.getProgress()) volume.setProgress(Math.min(100, cs.volume));
         double d = cs.lengthMs / 1000.0, p = deskPos(cs);
         boolean sk = d > 0 && cs.canSeek;
         if (seek.isEnabled() != sk) seek.setEnabled(sk);
