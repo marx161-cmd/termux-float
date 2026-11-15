@@ -109,9 +109,11 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
                 String uri = intent.getStringExtra("uri");
                 if (uri == null && intent.getData() != null) uri = intent.getData().toString();
                 if (uri != null) {
-                    play(uri);
+                    // YouTube Music (2026-11-14): audio only, per file, so the playlist never decodes video
+                    String opts = intent.getBooleanExtra("audio_only", false) ? "ytdl-format=bestaudio/best" : null;
+                    play(uri, opts);
                     java.util.ArrayList<String> q = intent.getStringArrayListExtra("queue");   // browser: rest of folder
-                    if (q != null) for (String p : q) enqueue(p);
+                    if (q != null) for (String p : q) enqueue(p, opts);
                 }
                 else showScreen();
                 // with a file: the screen is shown from the on_preloaded hook, and only if it has video
@@ -140,7 +142,7 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         MpvBridge.setVo(baseVo);
         // the user's own mpv config folder (2026-11-14): mpv.conf, scripts/ (Lua), script-opts/ - Float's own, not
         // the terminal mpv's, so terminal settings (vo ...) can't break the player
-        String cfg = FloatMpvConfig.ensure();
+        String cfg = FloatMpvConfig.ensure(this);
         if (cfg != null) {
             opt("config", "yes");
             opt("config-dir", cfg);
@@ -212,11 +214,15 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
 
     private volatile boolean screenForNextLoad;   // a user-opened file: show the screen once its tracks are known
 
-    private void play(String uri) {
-        Log.i(TAG, "loadfile " + uri);
+    private void play(String uri) { play(uri, null); }
+
+    /** opts = mpv per-file options ("k=v,k2=v2") or null. */
+    private void play(String uri, String opts) {
+        Log.i(TAG, "loadfile " + uri + (opts == null ? "" : " [" + opts + "]"));
         if (uri.startsWith("http://") || uri.startsWith("https://")) webQuality();
         screenForNextLoad = true;
-        MpvBridge.commandAsync(new String[]{"loadfile", uri, "replace"});
+        MpvBridge.commandAsync(opts == null ? new String[]{"loadfile", uri, "replace"}
+                : new String[]{"loadfile", uri, "replace", "-1", opts});
         MpvBridge.setPropertyAsync("pause", "no");
     }
 
@@ -362,7 +368,11 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
     void onScreenShown() { Log.i(TAG, "screen shown"); }
 
     /** Append to mpv's playlist (browser: rest of folder, long-press). */
-    void enqueue(String path) { if (live()) MpvBridge.commandAsync(new String[]{"loadfile", path, "append"}); }
+    void enqueue(String path) { enqueue(path, null); }
+    void enqueue(String path, String opts) {
+        if (live()) MpvBridge.commandAsync(opts == null ? new String[]{"loadfile", path, "append"}
+                : new String[]{"loadfile", path, "append", "-1", opts});
+    }
     boolean isLoaded() { return live() && !(eof || idle); }
 
     // ---- player-screen controls (main thread) ----

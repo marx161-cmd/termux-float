@@ -1,0 +1,93 @@
+#!/data/data/com.termux/files/usr/bin/python
+"""ytm-sync - YouTube Music suggestions + new releases as folders for yazi (termux-float scope 2026-11-14).
+User: no playlists here (Float's overlay has them) - suggestions and new releases of followed artists.
+  ytm-sync            refresh ~/ytm/Suggestions (always) + ~/ytm/New releases (when older than 6 h)
+  ytm-sync --new      force the new-releases scan too
+  ytm-sync fill DIR   fill an album/playlist/artist folder with its songs (yazi does this on first visit)
+Layout: song = "<NN · >Artist - Title.ytm" (one JSON line: id, title, artist, thumb); a folder that opens
+(album/single/playlist/artist) carries .ytm-src {"kind","id"} and .thumb (cover URL); the yazi music-cover plugin
+downloads .thumb -> .cover.jpg on first preview. Uses Float's helper (~/.config/float-mpv/ytm.py) for the API."""
+import importlib.util, json, os, re, shutil, sys, time
+HOME = os.path.expanduser("~")
+ROOT = os.path.join(HOME, "ytm")
+NEW_MAX_AGE = 6 * 3600
+spec = importlib.util.spec_from_file_location("ytm", os.path.join(HOME, ".config/float-mpv/ytm.py"))
+Y = importlib.util.module_from_spec(spec)
+sys.argv, _argv = [sys.argv[0]], sys.argv      # ytm.py runs main() at import; give it a harmless command
+sys.stdout, _out = open(os.devnull, "w"), sys.stdout
+try: spec.loader.exec_module(Y)
+finally: sys.stdout, sys.argv = _out, _argv
+
+def clean(s, n=90):
+    s = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", s or "").strip(" .")
+    return (s[:n] or "_")
+
+def write(path, text):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f: f.write(text)
+    os.replace(tmp, path)
+
+def song(dirp, i, it):
+    name = f"{i:02d} · {clean((it.get('sub') or '').split(' · ')[0] or '?', 40)} - {clean(it['title'], 80)}.ytm"
+    write(os.path.join(dirp, name), json.dumps({"id": it["id"], "title": it["title"], "artist": it.get("sub"),
+                                                "thumb": it.get("thumb")}, ensure_ascii=False) + "\n")
+
+def opener(dirp, i, it):
+    label = {"single": " [single]", "playlist": " [mix]", "artist": " [artist]"}.get(it["type"], "")
+    title = it["title"]
+    if it["type"] in ("album", "single"):      # "Album · Artist · 2026" -> "Artist - Title"
+        parts = [x for x in (it.get("sub") or "").split(" · ") if x and not x.isdigit()
+                 and x.lower() not in ("album", "single", "ep")]
+        if parts: title = f"{parts[0]} - {title}"
+    title = clean(title, 80)
+    d = os.path.join(dirp, f"{i:02d} · {title}{label}" if i is not None else title + label)
+    os.makedirs(d, exist_ok=True)
+    write(os.path.join(d, ".ytm-src"), json.dumps({"kind": it["type"], "id": it["id"]}) + "\n")
+    if it.get("thumb"): write(os.path.join(d, ".thumb"), it["thumb"] + "\n")
+    return d
+
+def section(base, items, numbered=True):
+    """Rebuild one folder from a list of items (headers start subfolders when numbered=True)."""
+    tmp = base + ".building"
+    shutil.rmtree(tmp, ignore_errors=True); os.makedirs(tmp)
+    cur, n, sec = tmp, 0, 0
+    for it in items:
+        if it["type"] == "header":
+            sec += 1; cur = os.path.join(tmp, f"{sec:02d} · {clean(it['title'], 60)}"); os.makedirs(cur, exist_ok=True); n = 0
+            continue
+        n += 1
+        if it["type"] == "song": song(cur, n, it)
+        else: opener(cur, n if numbered else None, it)
+    # swap in: keep already-filled album folders (their songs) when the same folder name comes back
+    old = base + ".old"
+    shutil.rmtree(old, ignore_errors=True)
+    if os.path.exists(base): os.replace(base, old)
+    os.replace(tmp, base)
+    shutil.rmtree(old, ignore_errors=True)
+
+def fill(d):
+    src = json.load(open(os.path.join(d, ".ytm-src")))
+    y = Y.ytm()
+    if src["kind"] in ("album", "single"): items, _ = Y.cmd_album(y, src["id"])
+    elif src["kind"] == "playlist": items, _ = Y.cmd_playlist(y, src["id"], 200)
+    elif src["kind"] == "artist": items, _ = Y.cmd_artist(y, src["id"])
+    else: return
+    n = 0
+    for it in items:
+        if it["type"] == "song": n += 1; song(d, n, it)
+        elif it["type"] in ("album", "single", "artist"): opener(d, None, it)
+    write(os.path.join(d, ".filled"), time.strftime("%F %T") + "\n")
+
+def main(a):
+    os.makedirs(ROOT, exist_ok=True)
+    if a[:1] == ["fill"]: return fill(a[1])
+    y = Y.ytm()
+    section(os.path.join(ROOT, "Suggestions"), Y.cmd_home(y))
+    stamp = os.path.join(ROOT, ".new-releases-stamp")
+    if "--new" in a or not os.path.exists(stamp) or time.time() - os.path.getmtime(stamp) > NEW_MAX_AGE:
+        items, _ = Y.cmd_new(y)
+        section(os.path.join(ROOT, "New releases"), items)
+        write(stamp, time.strftime("%F %T") + "\n")
+    write(os.path.join(ROOT, ".synced"), time.strftime("%F %T") + "\n")
+
+main(sys.argv[1:])

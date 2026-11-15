@@ -80,6 +80,11 @@
             </intent-filter>
         </activity>
         <!-- comrade mode: the desktop's music queue + library (scope 2026-11-13); opened from the shelf -->
+        <!-- YouTube Music (scope 2026-11-14): library playlists -> songs, audio-only playback with the user's login -->
+        <activity android:name=".player.YtmActivity" android:exported="false" android:label="YouTube Music"
+            android:theme="@style/Theme.FloatPlayer" android:taskAffinity="com.termux.window.player"
+            android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
         <activity android:name=".player.ComradeActivity" android:exported="true" android:label="Comrade"
             android:theme="@style/Theme.FloatPlayer" android:taskAffinity="com.termux.window.player"
             android:excludeFromRecents="true" android:windowSoftInputMode="adjustResize|stateHidden"

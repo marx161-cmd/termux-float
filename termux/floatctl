@@ -1,0 +1,80 @@
+#!/data/data/com.termux/files/usr/bin/python
+"""floatctl - drive Float's mpv from Termux (yazi music UI, termux-float scope 2026-11-14).
+  floatctl play FILE [FILE...]   play the first, queue the rest
+  floatctl playdir DIR [FROM]    play every media file under DIR (name order, subfolders after files),
+                                 starting at FROM if given
+  floatctl album FILE            play FILE, then the rest of its folder (yazi: tap a song)
+  floatctl ytm STUB.ytm          YouTube Music stub (ytm-sync): play it + the rest of its folder's stubs, audio only
+  floatctl toggle | next | prev | stop
+Uses Float's IPC socket when the player runs; otherwise starts Float's PlayerService with the first file."""
+import json, os, socket, subprocess, sys, time
+SOCK = "/data/data/com.termux/files/usr/tmp/float-mpv.sock"
+MEDIA = {"mp3", "flac", "opus", "ogg", "oga", "m4a", "aac", "wav", "wma", "alac", "ape", "aiff", "mka",
+         "mp4", "mkv", "webm", "mov", "avi", "m4v", "ts", "3gp"}
+
+def ipc(*cmds):
+    s = socket.socket(socket.AF_UNIX); s.settimeout(2); s.connect(SOCK)
+    for c in cmds: s.sendall((json.dumps({"command": c}) + "\n").encode())
+    time.sleep(0.05); s.close()
+
+def alive():
+    try:
+        s = socket.socket(socket.AF_UNIX); s.settimeout(1); s.connect(SOCK); s.close(); return True
+    except OSError: return False
+
+def start(first, audio=False):
+    subprocess.run(["am", "startservice", "--user", "0", "-n", "com.termux.window/.player.PlayerService",
+                    "-a", "com.termux.window.action.PLAY", "--es", "uri", first, "--ez", "audio_only", str(audio).lower()],
+                   capture_output=True)
+    for _ in range(40):
+        if alive(): return True
+        time.sleep(0.25)
+    return False
+
+def play(files):
+    files = [os.path.abspath(f) for f in files]
+    if not files: return
+    if alive():
+        ipc(["loadfile", files[0], "replace"], ["set_property", "pause", False])
+    elif not start(files[0]):
+        sys.exit("Float player did not start")
+    if len(files) > 1: ipc(*[["loadfile", f, "append"] for f in files[1:]])
+
+def collect(d):
+    out, subs = [], []
+    for n in sorted(os.listdir(d), key=str.lower):
+        if n.startswith("."): continue
+        p = os.path.join(d, n)
+        if os.path.isdir(p): subs.append(p)
+        elif n.rsplit(".", 1)[-1].lower() in MEDIA: out.append(p)
+    for s in subs: out += collect(s)
+    return out
+
+a = sys.argv[1:] or ["toggle"]
+if a[0] == "play": play(a[1:])
+elif a[0] == "playdir":
+    fs = collect(a[1])
+    if len(a) > 2 and os.path.abspath(a[2]) in fs: fs = fs[fs.index(os.path.abspath(a[2])):]
+    play(fs)
+elif a[0] == "album":
+    f = os.path.abspath(a[1]); fs = collect(os.path.dirname(f))
+    fs = [x for x in fs if os.path.dirname(x) == os.path.dirname(f)]      # this folder only, not subfolders
+    play(fs[fs.index(f):] if f in fs else [f])
+elif a[0] == "ytm":
+    AUD = "ytdl-format=bestaudio/best"
+    f = os.path.abspath(a[1]); d = os.path.dirname(f)
+    stubs = sorted((x for x in os.listdir(d) if x.endswith(".ytm")), key=str.lower)
+    stubs = stubs[stubs.index(os.path.basename(f)):] if os.path.basename(f) in stubs else [os.path.basename(f)]
+    urls = []
+    for x in stubs:
+        try: urls.append("https://music.youtube.com/watch?v=" + json.load(open(os.path.join(d, x)))["id"])
+        except (OSError, ValueError, KeyError): pass
+    if not urls: sys.exit("no song in " + f)
+    if alive(): ipc(["loadfile", urls[0], "replace", -1, AUD], ["set_property", "pause", False])
+    elif not start(urls[0], audio=True): sys.exit("Float player did not start")
+    if len(urls) > 1: ipc(*[["loadfile", u, "append", -1, AUD] for u in urls[1:]])
+elif a[0] in ("toggle", "next", "prev", "stop"):
+    if not alive(): sys.exit(0)
+    ipc({"toggle": ["cycle", "pause"], "next": ["playlist-next", "weak"], "prev": ["playlist-prev", "weak"],
+         "stop": ["stop"]}[a[0]])
+else: sys.exit(__doc__)

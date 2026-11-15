@@ -1,0 +1,7 @@
+#!/data/data/com.termux/files/usr/bin/sh
+# music - yazi music browser for Float: Local (/sdcard/Music) + YouTube Music (~/ytm). termux-float/termux/
+HUB="$HOME/music-hub"
+mkdir -p "$HUB" "$HOME/ytm"
+[ -L "$HUB/Local" ] || ln -sfn /sdcard/Music "$HUB/Local"
+[ -L "$HUB/YouTube Music" ] || ln -sfn "$HOME/ytm" "$HUB/YouTube Music"
+exec yazi "${1:-$HUB}"

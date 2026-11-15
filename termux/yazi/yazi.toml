@@ -1,0 +1,25 @@
+# yazi as Float's music remote (termux-float scope 2026-11-14): `music` opens ~/music-hub = Local (/sdcard/Music) +
+# YouTube Music (~/ytm, ytm-sync: suggestions + new releases of followed artists). Tap a song = play it + the rest of
+# its folder in Float's mpv (floatctl over the IPC socket; YouTube = audio only). Folders/songs preview their cover.
+[opener]
+float = [
+	{ run = "/data/data/com.termux/files/home/bin/floatctl album %s1", desc = "Play in Float (+ rest of album)", orphan = true },
+	{ run = "/data/data/com.termux/files/home/bin/floatctl play %s", desc = "Play only these in Float", orphan = true },
+]
+ytm = [
+	{ run = "/data/data/com.termux/files/home/bin/floatctl ytm %s1", desc = "Play in Float (+ rest of folder)", orphan = true },
+]
+
+[open]
+prepend_rules = [
+	{ url = "*.ytm", use = [ "ytm" ] },
+	{ url = "*.{opus,m4a,mp3,flac,ogg,oga,wav,wma,aac,mka,mp4,mkv,webm,mov,m4v}", use = [ "float", "play", "reveal" ] },
+]
+
+[plugin]
+prepend_previewers = [
+	{ url = "*.ytm", run = "music-cover" },
+	{ url = "**/ytm/**/", run = "music-cover" },
+	{ url = "**/Music/**/", run = "music-cover" },
+	{ url = "**/Music/**/*.{opus,m4a,mp3,flac,ogg,wav,wma,aac}", run = "music-cover" },
+]

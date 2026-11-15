@@ -20,7 +20,7 @@ final class FloatMpvConfig {
     private FloatMpvConfig() {}
 
     /** The folder (created + seeded), or null when it can't be made (then mpv runs without a config, as before). */
-    static String ensure() {
+    static String ensure(android.content.Context ctx) {
         try {
             File d = new File(DIR);
             new File(d, "scripts").mkdirs();
@@ -28,6 +28,11 @@ final class FloatMpvConfig {
             if (!d.isDirectory()) return null;
             File conf = new File(d, "mpv.conf");
             if (!conf.exists()) write(conf, MPV_CONF);
+            // YouTube Music helper (2026-11-14), shipped in the APK, refreshed every start
+            try (java.io.InputStream in = ctx.getAssets().open("ytm.py"); FileOutputStream o = new FileOutputStream(new File(d, "ytm.py"))) {
+                byte[] buf = new byte[16384];
+                for (int n; (n = in.read(buf)) > 0; ) o.write(buf, 0, n);
+            }
             File w = new File(d, YTDL);
             write(w, WRAPPER);
             w.setExecutable(true, true);
@@ -46,6 +51,9 @@ final class FloatMpvConfig {
             + "# Float's yt-dlp launcher (rewritten by Float on every player start - edit mpv.conf instead)\n"
             + "export HOME=" + HOME + " PREFIX=" + PREFIX + " TMPDIR=" + PREFIX + "/tmp\n"
             + "export PATH=" + PREFIX + "/bin:$PATH LANG=en_US.UTF-8\n"
+            // the user's YouTube login (LibreWolf cookies pushed daily from comrade, 2026-11-14): Premium streams
+            + "C=" + DIR + "/youtube-cookies.txt\n"
+            + "[ -f \"$C\" ] && set -- --cookies \"$C\" \"$@\"\n"
             + "exec " + PREFIX + "/bin/yt-dlp \"$@\"\n";
 
     private static final String MPV_CONF = ""
