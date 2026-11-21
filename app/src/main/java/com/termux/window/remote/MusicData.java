@@ -29,6 +29,10 @@ public final class MusicData {
     public static final class Song {
         public long id = -1;
         public String src, title, artist, album = "";
+        /** Library only (bridge 2026-11-22): browse artist ("" = unknown), year (0 = unknown), track number as printed
+         *  ("3", "A1", ""), cover id ("" = none). */
+        public String albumArtist = "", trackNo = "", cover = "";
+        public int year;
         public double dur, bpm;
         public int stage;
         public boolean fav, ignored;
@@ -39,6 +43,14 @@ public final class MusicData {
             if (album != null && !album.isEmpty()) b.append(b.length() > 0 ? " · " : "").append(album);
             if (dur > 0) b.append(b.length() > 0 ? " · " : "").append(fmt(dur));
             if (bpm > 0) b.append(" · ").append(Math.round(bpm)).append(" bpm");
+            return b.toString();
+        }
+
+        /** "length · bpm" only (the browser's track rows: artist + album are the levels above). */
+        public String lengthBpm() {
+            StringBuilder b = new StringBuilder();
+            if (dur > 0) b.append(fmt(dur));
+            if (bpm > 0) b.append(b.length() > 0 ? " · " : "").append(Math.round(bpm)).append(" bpm");
             return b.toString();
         }
     }
@@ -91,6 +103,10 @@ public final class MusicData {
         s.stage = o.optInt("stage", 0);
         s.fav = o.optBoolean("fav", false);
         s.ignored = o.optBoolean("ign", false);
+        s.albumArtist = o.optString("ar", "");
+        s.year = o.optInt("y", 0);
+        s.trackNo = o.optString("n", "");
+        s.cover = o.optString("c", "");
         if (s.title.isEmpty()) {
             String n = s.src.substring(s.src.lastIndexOf('/') + 1);
             s.title = n.contains(".") ? n.substring(0, n.lastIndexOf('.')) : n;
@@ -128,6 +144,105 @@ public final class MusicData {
         JSONArray a = j.optJSONArray("items");
         if (a != null) for (int i = 0; i < a.length(); i++) l.items.add(song(a.getJSONObject(i)));
         return l;
+    }
+
+    // ---- Artist -> Album -> Track browser (2026-11-22, like the phone's own Music browser) ----
+    public static final String UNKNOWN = "Unknown", SINGLES = "Singles / other";
+
+    public static final class Album {
+        public String name = "";             // "" = the artist's songs without an album ("Singles / other")
+        public int year;                     // earliest year of its songs, 0 = unknown
+        public String cover = "";
+        public final List<Song> tracks = new ArrayList<>();
+        public boolean singles() { return name.isEmpty(); }
+        public String title() { return singles() ? SINGLES : name; }
+    }
+
+    public static final class Artist {
+        public String name = "";             // "" = unknown
+        public String cover = "";            // = the first album's cover (like the local browser's artist folders)
+        public final List<Album> albums = new ArrayList<>();
+        public int songs;
+        public String title() { return name.isEmpty() ? UNKNOWN : name; }
+
+        /** Everything in browse order: albums by year, then the singles. */
+        public List<Song> allTracks() {
+            List<Song> out = new ArrayList<>();
+            for (Album a : albums) out.addAll(a.tracks);
+            return out;
+        }
+    }
+
+    /**
+     * Group the library: artist (case-insensitive, "Unknown" last) -> albums by year (unknown year after dated ones,
+     * then by name; "Singles / other" last) -> tracks by track number (A1 < A2 < B1; no number after numbered,
+     * then by title).
+     */
+    public static List<Artist> browse(List<Song> items) {
+        Map<String, Artist> artists = new LinkedHashMap<>();
+        Map<String, Map<String, Album>> albums = new LinkedHashMap<>();
+        for (Song s : items) {
+            String ak = s.albumArtist.toLowerCase(Locale.ROOT);
+            Artist a = artists.get(ak);
+            if (a == null) { a = new Artist(); a.name = s.albumArtist; artists.put(ak, a); albums.put(ak, new LinkedHashMap<>()); }
+            a.songs++;
+            String alk = s.album == null ? "" : s.album.toLowerCase(Locale.ROOT);
+            Album al = albums.get(ak).get(alk);
+            if (al == null) { al = new Album(); al.name = s.album == null ? "" : s.album; albums.get(ak).put(alk, al); }
+            al.tracks.add(s);
+            if (s.year > 0 && (al.year == 0 || s.year < al.year)) al.year = s.year;
+        }
+        List<Artist> out = new ArrayList<>(artists.values());
+        for (Artist a : out) {
+            a.albums.addAll(albums.get(a.name.toLowerCase(Locale.ROOT)).values());
+            a.albums.sort((x, y) -> {
+                if (x.singles() != y.singles()) return x.singles() ? 1 : -1;
+                if (x.year != y.year) return x.year == 0 ? 1 : y.year == 0 ? -1 : Integer.compare(x.year, y.year);
+                return x.name.compareToIgnoreCase(y.name);
+            });
+            for (Album al : a.albums) {
+                al.tracks.sort((x, y) -> {
+                    int c = compareTrackNo(x.trackNo, y.trackNo);
+                    return c != 0 ? c : x.title.compareToIgnoreCase(y.title);
+                });
+                for (Song s : al.tracks) if (!s.cover.isEmpty()) { al.cover = s.cover; break; }
+                if (a.cover.isEmpty()) a.cover = al.cover;
+            }
+        }
+        out.sort((x, y) -> {
+            if (x.name.isEmpty() != y.name.isEmpty()) return x.name.isEmpty() ? 1 : -1;
+            return x.name.compareToIgnoreCase(y.name);
+        });
+        return out;
+    }
+
+    /** "2" < "10"; "A1" < "A2" < "B1"; "" after any number. */
+    static int compareTrackNo(String a, String b) {
+        long ka = trackKey(a), kb = trackKey(b);
+        return Long.compare(ka, kb);
+    }
+
+    static long trackKey(String n) {
+        if (n == null) return Long.MAX_VALUE;
+        n = n.trim();
+        int i = 0;
+        long side = 0;
+        while (i < n.length() && Character.isLetter(n.charAt(i))) { side = side * 32 + (Character.toUpperCase(n.charAt(i)) - 'A' + 1); i++; }
+        int j = i;
+        while (j < n.length() && Character.isDigit(n.charAt(j))) j++;
+        if (j == i) return Long.MAX_VALUE;
+        long num;
+        try { num = Long.parseLong(n.substring(i, j)); } catch (NumberFormatException e) { return Long.MAX_VALUE; }
+        return side * 100_000L + Math.min(num, 99_999L);
+    }
+
+    /** A track tap: that track, then the rest of its album (singles: just the track). */
+    public static List<Song> fromTrack(Album al, Song s) {
+        List<Song> out = new ArrayList<>();
+        int i = al == null || al.singles() ? -1 : al.tracks.indexOf(s);
+        if (i < 0) { out.add(s); return out; }
+        out.addAll(al.tracks.subList(i, al.tracks.size()));
+        return out;
     }
 
     /** Every word of the query in title/artist/album (any order, case-insensitive). Empty query = all. */
@@ -184,6 +299,14 @@ public final class MusicData {
         return cmd("move", "id", id, "before_id", beforeId < 0 ? JSONObject.NULL : (Object) beforeId);
     }
     public static String cmdAdd(String src, String where) { return cmd("add", "src", src, "where", where); }
+    /** Stack songs into the desktop queue in this order (after what was stacked before, then the shuffle goes on). */
+    public static String cmdStack(List<Song> songs) {
+        JSONArray a = new JSONArray();
+        for (Song s : songs) a.put(s.src);
+        return cmd("stack", "srcs", a);
+    }
+    /** Ask the bridge for cover thumbnails; they arrive on cover/<id>. */
+    public static String cmdCovers(List<String> ids) { return cmd("covers", "ids", new JSONArray(ids)); }
     public static String cmdFav(String src) { return cmd("fav", "src", src); }
     public static String cmdStart(boolean favs) { return cmd("start", "list", favs ? "favs" : "all"); }
 

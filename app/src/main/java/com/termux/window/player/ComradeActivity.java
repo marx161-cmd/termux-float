@@ -21,6 +21,7 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.ImageButton;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
 import android.widget.TextView;
@@ -40,7 +41,11 @@ import java.util.List;
 /**
  * Comrade mode (scope 2026-11-13): the DESKTOP's music queue and library, looking like the phone's own player.
  * Queue tab = comrade's mpv playlist (shuffled order): tap = play it, hold + drag = move, swipe = remove.
- * Library tab = every analysed song on comrade, searchable: tap = desktop now / next / end, play here (smb://), fav.
+ * Library tab (0.25.0, 2026-11-22) = Artist (picture) -> Albums (covers, by year) -> Tracks (by number), like the
+ * phone's own Music browser; covers come from the bridge (ComradeCovers). Tap a track = stack it + the rest of its
+ * album into the desktop queue; ▶ on an album / artist = stack all of it in order; when the stack has played the
+ * desktop carries on with its shuffle of all analysed songs. Hold a track = desktop now / next / end, play here
+ * (smb://), fav. Search (title, artist, album) = flat track list.
  * Header = what comrade plays + prev / play-pause / next (cybersyn-relay MPRIS) + reshuffle / start all / favs / stop.
  * Talks to comrade's music-queue-bridge through MusicLink, which lives only while this screen is open.
  * Same see-through cyberpunk look as the browser.
@@ -63,7 +68,15 @@ public class ComradeActivity extends Activity implements MusicLink.Listener {
     private ImageButton playPause;
     private EditText search;
     private RecyclerView list;
-    private final List<MusicData.Song> rows = new ArrayList<>();
+    private final List<MusicData.Song> rows = new ArrayList<>();     // queue tab
+    private final List<Object> libRows = new ArrayList<>();         // library tab: Artist / Album / Song
+    private List<MusicData.Artist> artists = new ArrayList<>();
+    private final java.util.Map<String, MusicData.Album> albumOf = new java.util.HashMap<>();
+    private MusicData.Artist curArtist;
+    private MusicData.Album curAlbum;
+    private final java.util.ArrayDeque<android.os.Parcelable> scrollStack = new java.util.ArrayDeque<>();
+    private TextView path;
+    private ComradeCovers covers;
     private RowAdapter adapter;
     private ItemTouchHelper touch;
 
@@ -156,6 +169,11 @@ public class ComradeActivity extends Activity implements MusicLink.Listener {
         LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         sl.setMargins(dp(16), 0, dp(16), dp(4));
         root.addView(search, sl);
+        path = label("", 12, 0x9966FFE8);
+        path.setPadding(dp(20), 0, dp(20), dp(4));
+        path.setSingleLine(true);
+        path.setEllipsize(TextUtils.TruncateAt.START);
+        root.addView(path);
 
         // ---- list ----
         list = new RecyclerView(this);
@@ -169,12 +187,14 @@ public class ComradeActivity extends Activity implements MusicLink.Listener {
         root.addView(list, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         setContentView(root);
 
-        openTab(TAB_QUEUE);
         link = new MusicLink(this);
+        covers = new ComradeCovers(this, link);
+        openTab(TAB_QUEUE);
     }
 
     @Override protected void onDestroy() {
         if (link != null) link.close();
+        if (covers != null) covers.close();
         super.onDestroy();
     }
 
@@ -187,6 +207,7 @@ public class ComradeActivity extends Activity implements MusicLink.Listener {
             tabViews[i].setTypeface(com.termux.window.skin.Skin.font(), on ? Typeface.BOLD : Typeface.NORMAL);
         }
         search.setVisibility(t == TAB_LIBRARY ? View.VISIBLE : View.GONE);
+        path.setVisibility(t == TAB_LIBRARY ? View.VISIBLE : View.GONE);
         if (t == TAB_QUEUE) { hideKeyboard(); scrolledOnce = false; showQueue(); }
         else showLibrary();
     }
@@ -207,12 +228,70 @@ public class ComradeActivity extends Activity implements MusicLink.Listener {
         lastCurrent = cur;
     }
 
-    private void showLibrary() {
+    private void showLibrary() { showLibrary(true); }
+
+    /** Search text -> flat matching tracks; else the current level: artists, an artist's albums, an album's tracks. */
+    private void showLibrary(boolean toTop) {
         if (tab != TAB_LIBRARY) return;
-        rows.clear();
-        if (library != null) rows.addAll(MusicData.filter(library.items, search.getText().toString()));
+        libRows.clear();
+        String q = search.getText().toString().trim();
+        if (library != null) {
+            if (!q.isEmpty()) libRows.addAll(MusicData.filter(library.items, q));
+            else if (curAlbum != null) libRows.addAll(curAlbum.tracks);
+            else if (curArtist != null) libRows.addAll(curArtist.albums);
+            else libRows.addAll(artists);
+        }
+        String where = "comrade";
+        if (curArtist != null) where += " / " + curArtist.title();
+        if (curAlbum != null) where += " / " + curAlbum.title();
+        path.setText(q.isEmpty() ? where : "search: " + libRows.size() + " songs");
         adapter.notifyDataSetChanged();
-        list.scrollToPosition(0);
+        if (toTop) list.scrollToPosition(0);
+    }
+
+    private void openArtist(MusicData.Artist a) {
+        scrollStack.push(list.getLayoutManager().onSaveInstanceState());
+        curArtist = a;
+        curAlbum = null;
+        showLibrary(true);
+    }
+
+    private void openAlbum(MusicData.Album al) {
+        scrollStack.push(list.getLayoutManager().onSaveInstanceState());
+        curAlbum = al;
+        showLibrary(true);
+    }
+
+    @Override public void onBackPressed() {
+        if (tab == TAB_LIBRARY && search.getText().length() > 0) { search.setText(""); return; }
+        if (tab == TAB_LIBRARY && (curAlbum != null || curArtist != null)) {
+            if (curAlbum != null) curAlbum = null; else curArtist = null;
+            showLibrary(false);
+            android.os.Parcelable st = scrollStack.poll();
+            if (st != null) list.getLayoutManager().onRestoreInstanceState(st);
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    /** New library payload: regroup, keep the open artist / album (by name) and the scroll position. */
+    private void regroup() {
+        artists = MusicData.browse(library.items);
+        albumOf.clear();
+        for (MusicData.Artist a : artists) for (MusicData.Album al : a.albums) for (MusicData.Song s : al.tracks) albumOf.put(s.src, al);
+        MusicData.Artist na = null;
+        MusicData.Album nal = null;
+        if (curArtist != null) for (MusicData.Artist a : artists) if (a.name.equalsIgnoreCase(curArtist.name)) { na = a; break; }
+        if (na != null && curAlbum != null) for (MusicData.Album al : na.albums) if (al.name.equalsIgnoreCase(curAlbum.name)) { nal = al; break; }
+        if (curArtist != null && na == null) scrollStack.clear();
+        curArtist = na;
+        curAlbum = na == null ? null : nal;
+    }
+
+    private void stack(List<MusicData.Song> songs, String what) {
+        if (songs.isEmpty()) return;
+        link.send(MusicData.cmdStack(songs));
+        toast("stacked on desktop: " + what + (songs.size() > 1 ? " (" + songs.size() + " songs)" : ""));
     }
 
     // ---------------------------------------------------------------- MusicLink.Listener (main thread)
@@ -225,13 +304,16 @@ public class ComradeActivity extends Activity implements MusicLink.Listener {
 
     @Override public void onLibrary(MusicData.Library l) {
         library = l;
-        if (tab == TAB_LIBRARY) showLibrary();
+        regroup();
+        if (tab == TAB_LIBRARY) showLibrary(false);
         else adapter.notifyDataSetChanged();           // fav stars in the queue follow the library
     }
 
     @Override public void onAck(String op, boolean ok, String err) {
         if (!ok) toast(op + ": " + err);
     }
+
+    @Override public void onCover(String id, byte[] jpeg) { covers.arrived(id, jpeg); }
 
     @Override public void onState(String s) {
         state = s;
@@ -255,8 +337,16 @@ public class ComradeActivity extends Activity implements MusicLink.Listener {
     }
 
     // ---------------------------------------------------------------- actions
-    private void tapped(MusicData.Song s, View anchor) {
+    private void tapped(Object o, View anchor) {
+        if (o instanceof MusicData.Artist) { openArtist((MusicData.Artist) o); return; }
+        if (o instanceof MusicData.Album) { openAlbum((MusicData.Album) o); return; }
+        MusicData.Song s = (MusicData.Song) o;
         if (tab == TAB_QUEUE) { link.send(MusicData.cmdJump(s.id)); return; }
+        stack(MusicData.fromTrack(albumOf.get(s.src), s), s.title);
+    }
+
+    /** Library track, held: the old per-song menu. */
+    private void songMenu(MusicData.Song s, View anchor) {
         PopupMenu m = new PopupMenu(this, anchor, Gravity.END);
         Menu mm = m.getMenu();
         mm.add(0, 1, 0, "Desktop: play now");
@@ -356,31 +446,37 @@ public class ComradeActivity extends Activity implements MusicLink.Listener {
     // ---------------------------------------------------------------- rows
     private final class RowAdapter extends RecyclerView.Adapter<Holder> {
         @Override public Holder onCreateViewHolder(ViewGroup parent, int type) { return new Holder(new Row(ComradeActivity.this)); }
-        @Override public void onBindViewHolder(Holder h, int pos) { ((Row) h.itemView).bind(rows.get(pos), pos); }
-        @Override public int getItemCount() { return rows.size(); }
+        @Override public void onBindViewHolder(Holder h, int pos) {
+            ((Row) h.itemView).bind(tab == TAB_QUEUE ? rows.get(pos) : libRows.get(pos), pos);
+        }
+        @Override public int getItemCount() { return tab == TAB_QUEUE ? rows.size() : libRows.size(); }
     }
 
     private static final class Holder extends RecyclerView.ViewHolder { Holder(View v) { super(v); } }
 
     private final class Row extends LinearLayout {
         final View bar = new View(getContext());
+        final ImageView icon = new ImageView(getContext());
         final TextView title = label("", 15, TEXT), sub = label("", 12, 0x9966FFE8);
-        final TextView star = label("", 15, PlayerControls.TEAL);
-        MusicData.Song song;
+        final TextView star = label("", 15, PlayerControls.TEAL);        // queue tab: ★ marker
+        final ImageButton play, fav;                                      // library: ▶ (artist/album), ☆ (track)
+        Object item;
+        String coverId = "";
 
         Row(Context c) {
             super(c);
             setId(R.id.comrade_row);
             setGravity(Gravity.CENTER_VERTICAL);
-            setPadding(dp(12), dp(6), dp(16), dp(6));
+            setPadding(dp(12), dp(4), dp(8), dp(4));
             setMinimumHeight(dp(56));
             setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             setBackground(ripple(false));
             addView(bar, new LayoutParams(dp(3), dp(36)));
+            addView(icon, new LayoutParams(dp(44), dp(44)));
             LinearLayout text = new LinearLayout(c);
             text.setOrientation(VERTICAL);
             text.setPadding(dp(12), 0, dp(8), 0);
-            title.setMaxLines(1);
+            title.setMaxLines(2);
             title.setEllipsize(TextUtils.TruncateAt.END);
             sub.setMaxLines(1);
             sub.setEllipsize(TextUtils.TruncateAt.END);
@@ -388,23 +484,91 @@ public class ComradeActivity extends Activity implements MusicLink.Listener {
             text.addView(sub);
             addView(text, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
             addView(star);
-            setOnClickListener(v -> { if (song != null) tapped(song, this); });
+            play = iconButton(R.drawable.ic_play, "Stack on desktop", v -> {
+                if (item instanceof MusicData.Artist) { MusicData.Artist a = (MusicData.Artist) item; stack(a.allTracks(), a.title()); }
+                else if (item instanceof MusicData.Album) { MusicData.Album al = (MusicData.Album) item; stack(al.tracks, al.title()); }
+            });
+            addView(play);
+            fav = iconButton(R.drawable.ic_star_border, "Favourite", v -> {
+                if (item instanceof MusicData.Song) link.send(MusicData.cmdFav(((MusicData.Song) item).src));
+            });
+            addView(fav);
+            setOnClickListener(v -> { if (item != null) tapped(item, this); });
+            setOnLongClickListener(v -> {
+                if (tab == TAB_LIBRARY && item instanceof MusicData.Song) { songMenu((MusicData.Song) item, this); return true; }
+                return false;                               // queue: ItemTouchHelper's long-press drag
+            });
         }
 
-        void bind(MusicData.Song s, int pos) {
-            song = s;
+        void bind(Object o, int pos) {
+            item = o;
+            boolean lib = tab == TAB_LIBRARY;
+            icon.setVisibility(lib ? VISIBLE : GONE);
+            star.setVisibility(lib ? GONE : VISIBLE);
+            play.setVisibility(lib && !(o instanceof MusicData.Song) ? VISIBLE : GONE);
+            fav.setVisibility(lib && o instanceof MusicData.Song ? VISIBLE : GONE);
+            bar.setVisibility(lib ? GONE : VISIBLE);
+            setAlpha(1f);
+            title.setTextColor(TEXT);
+            title.setTypeface(com.termux.window.skin.Skin.font(), Typeface.NORMAL);
+            if (o instanceof MusicData.Artist) {
+                MusicData.Artist a = (MusicData.Artist) o;
+                title.setText(a.title());
+                int n = 0;
+                for (MusicData.Album al : a.albums) if (!al.singles()) n++;
+                sub.setText((n > 0 ? n + (n == 1 ? " album · " : " albums · ") : "") + a.songs + (a.songs == 1 ? " song" : " songs"));
+                showCover(a.cover, R.drawable.ic_folder);
+                return;
+            }
+            if (o instanceof MusicData.Album) {
+                MusicData.Album al = (MusicData.Album) o;
+                title.setText(al.title());
+                sub.setText((al.year > 0 ? al.year + " · " : "") + al.tracks.size() + (al.tracks.size() == 1 ? " song" : " songs"));
+                showCover(al.cover, R.drawable.ic_folder);
+                return;
+            }
+            MusicData.Song s = (MusicData.Song) o;
+            if (lib) {
+                boolean searching = search.getText().toString().trim().length() > 0;
+                title.setText(!searching && curAlbum != null && !curAlbum.singles() && !s.trackNo.isEmpty()
+                        ? s.trackNo + "  " + s.title : s.title);
+                String lb = s.lengthBpm();
+                if (s.stage < 2) lb += (lb.isEmpty() ? "" : " · ") + "not analysed yet";
+                sub.setText(searching ? s.subtitle() : lb);
+                showCover(searching ? s.cover : "", R.drawable.ic_music_note);
+                fav.setImageResource(s.fav ? R.drawable.ic_star : R.drawable.ic_star_border);
+                fav.setImageTintList(ColorStateList.valueOf(s.fav ? PlayerControls.TEAL : 0x80FFFFFF));
+                fav.setContentDescription(s.fav ? "Unfavourite" : "Favourite");
+                return;
+            }
             title.setText(s.title);
             sub.setText(s.subtitle());
-            boolean q = tab == TAB_QUEUE && queue != null;
+            boolean q = queue != null;
             int cur = q ? queue.currentIndex() : -1;
             boolean isCur = q && s.id == queue.currentId;
             bar.setBackgroundColor(isCur ? RED : Color.TRANSPARENT);
             title.setTextColor(isCur ? PlayerControls.TEAL : TEXT);
             title.setTypeface(com.termux.window.skin.Skin.font(), isCur ? Typeface.BOLD : Typeface.NORMAL);
             setAlpha(q && cur >= 0 && pos < cur ? 0.45f : 1f);           // already played this round
-            boolean fav = isFav(s);
-            star.setText(fav ? "★" : tab == TAB_LIBRARY && s.stage < 2 ? "·" : "");
-            star.setContentDescription(fav ? "favourite" : null);
+            boolean fv = isFav(s);
+            star.setText(fv ? "★" : "");
+            star.setContentDescription(fv ? "favourite" : null);
+        }
+
+        /** Like the local browser: a cover fills a 44 dp square; no cover = a small teal icon. */
+        private void showCover(String id, int fallback) {
+            coverId = id == null ? "" : id;
+            icon.setImageTintList(ColorStateList.valueOf(PlayerControls.TEAL));
+            icon.setScaleType(ImageView.ScaleType.CENTER);
+            icon.setImageResource(fallback);
+            if (coverId.isEmpty()) return;
+            final String want = coverId;
+            covers.load(want, b -> {
+                if (!want.equals(coverId)) return;                   // row was rebound meanwhile
+                icon.setImageTintList(null);
+                icon.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                icon.setImageBitmap(b);
+            });
         }
     }
 

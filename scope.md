@@ -475,3 +475,16 @@ fullscreen video?"
   desktop case he means beyond that.
 - Build: `./gradlew assembleRelease`; install `blazer-sysapp-update install com.termux.window <apk>`; then
   `su -c 'am startservice --user 0 -n com.termux.window/.remote.RemoteService -a com.termux.window.action.REMOTE_ENSURE'`.
+
+## 2026-11-22 — 0.25.0: comrade Library = Artist -> Album -> Track browser with covers (installed, user has not judged yet)
+
+Agreed with the user from screenshots (Music tab over /sdcard/Music = wanted look; flat Library list = current).
+- Bridge (`~/bin/music-queue-bridge`, docs 20): library items + `ar` / `y` / `n` / `c` from album_enrich's
+  cache.sqlite (read-only; fingerprint result wins; re-read when the db changes, max every 10 min); cover thumbnails
+  over the same MQTT link (cmd covers -> `cover/<id>`, raw JPEG, not retained); cmd `stack{srcs}`.
+- Float: `MusicData.browse()` groups artist -> albums (by year, "Singles / other" last) -> tracks (track number);
+  artist picture = first album's cover; no artist = "Unknown". `ComradeCovers` = memory + disk cache + batched asks.
+- Default play (user): tap a track = it + the rest of its album; ▶ album = its tracks; ▶ artist = albums in order;
+  all STACKED (after earlier stacks, before the shuffle). Queue empty -> the desktop shuffle of all analysed songs
+  goes on (already so: the mpv playlist IS that shuffle; nothing new built). Hold a track = the old per-song menu.
+- Not changed: Queue tab, Local / YT sources.

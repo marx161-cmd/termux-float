@@ -29,6 +29,8 @@ public final class MusicLink {
         void onAck(String op, boolean ok, String err);
         /** "connecting", "connected", "offline" (no broker), "bridge-offline" (comrade's bridge is down). */
         void onState(String state);
+        /** A cover thumbnail (JPEG bytes) the bridge sent for cmdCovers. Called on the network thread. */
+        default void onCover(String id, byte[] jpeg) {}
     }
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -74,7 +76,7 @@ public final class MusicLink {
             client = c;
             backoff = 2000;
             c.subscribe(new String[]{prefix + PRE + "queue", prefix + PRE + "library", prefix + PRE + "ack",
-                    prefix + PRE + "bridge"}, new int[]{1, 1, 1, 1});
+                    prefix + PRE + "bridge", prefix + PRE + "cover/+"}, new int[]{1, 1, 1, 1, 0});
             state("connected");
             Log.i(TAG, "music: connected");
         } catch (Exception e) {
@@ -93,6 +95,10 @@ public final class MusicLink {
 
     private void handle(String topic, byte[] payload) {
         String t = topic.substring(topic.lastIndexOf('/') + 1);
+        if (topic.endsWith(PRE + "cover/" + t)) {           // raw JPEG, never JSON
+            if (!closed) listener.onCover(t, payload);
+            return;
+        }
         try {
             switch (t) {
                 case "queue": {

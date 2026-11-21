@@ -98,4 +98,53 @@ public class MusicDataTest {
         List<MusicData.Song> s = q.items;
         assertEquals("Some Song", s.get(0).title);
     }
+
+    // ---- Artist -> Album -> Track browser (bridge fields ar/y/n/c, 2026-11-22) ----
+    static String it(String src, String t, String a, String al, String ar, int y, String n, String c) {
+        return "{\"src\":\"" + src + "\",\"t\":\"" + t + "\",\"a\":\"" + a + "\",\"al\":\"" + al + "\",\"ar\":\"" + ar
+                + "\",\"y\":" + y + ",\"n\":\"" + n + "\",\"c\":\"" + c + "\",\"d\":100,\"b\":120,\"stage\":2}";
+    }
+
+    @Test public void browseGroupsArtistsAlbumsTracks() throws Exception {
+        String lib = "{\"rev\":1,\"items\":[" + String.join(",",
+                it("/m/w3", "Hey You", "Pink Floyd", "The Wall", "Pink Floyd", 1979, "B1", "mb-wall"),
+                it("/m/w1", "In the Flesh?", "Pink Floyd", "The Wall", "Pink Floyd", 1979, "A1", ""),
+                it("/m/w2", "Mother", "Pink Floyd", "The Wall", "Pink Floyd", 1979, "A10", "mb-wall"),
+                it("/m/d1", "Time", "Pink Floyd", "The Dark Side of the Moon", "pink floyd", 1973, "4", "mb-dsotm"),
+                it("/m/d2", "Money", "Pink Floyd", "The Dark Side of the Moon", "Pink Floyd", 1973, "", "mb-dsotm"),
+                it("/m/s1", "Single", "Pink Floyd, Someone", "", "Pink Floyd", 0, "", ""),
+                it("/m/u1", "Mystery", "", "", "", 0, "", ""),
+                it("/m/a1", "Ace", "ABBA", "Arrival", "ABBA", 0, "1", "")) + "]}";
+        List<MusicData.Artist> as = MusicData.browse(MusicData.parseLibrary(lib.getBytes(StandardCharsets.UTF_8)).items);
+        assertEquals(3, as.size());
+        assertEquals("ABBA", as.get(0).title());
+        assertEquals("Pink Floyd", as.get(1).title());          // case-insensitive artist grouping
+        assertEquals("Unknown", as.get(2).title());             // no artist -> Unknown, last
+        MusicData.Artist pf = as.get(1);
+        assertEquals(6, pf.songs);
+        assertEquals(3, pf.albums.size());
+        assertEquals("The Dark Side of the Moon", pf.albums.get(0).title());   // by year
+        assertEquals("The Wall", pf.albums.get(1).title());
+        assertEquals("Singles / other", pf.albums.get(2).title());           // no album -> singles, last
+        assertEquals("mb-dsotm", pf.cover);                      // artist picture = first album's cover
+        assertEquals("", as.get(0).cover);
+        MusicData.Album wall = pf.albums.get(1);
+        assertEquals("mb-wall", wall.cover);
+        assertEquals("In the Flesh?", wall.tracks.get(0).title);  // A1 < A10 < B1
+        assertEquals("Mother", wall.tracks.get(1).title);
+        assertEquals("Hey You", wall.tracks.get(2).title);
+        assertEquals("Time", pf.albums.get(0).tracks.get(0).title);  // numbered before unnumbered
+        // play order: track = it + rest of album; artist = albums in order, singles last
+        List<MusicData.Song> t = MusicData.fromTrack(wall, wall.tracks.get(1));
+        assertEquals(2, t.size());
+        assertEquals("Hey You", t.get(1).title);
+        assertEquals(1, MusicData.fromTrack(pf.albums.get(2), pf.albums.get(2).tracks.get(0)).size());
+        List<MusicData.Song> all = pf.allTracks();
+        assertEquals("Time", all.get(0).title);
+        assertEquals("Single", all.get(all.size() - 1).title);
+        JSONObject st = new JSONObject(MusicData.cmdStack(t));
+        assertEquals("stack", st.getString("op"));
+        assertEquals("/m/w2", st.getJSONArray("srcs").getString(0));
+        assertEquals("covers", new JSONObject(MusicData.cmdCovers(java.util.Arrays.asList("a", "b"))).getString("op"));
+    }
 }
