@@ -454,3 +454,24 @@ thumbnail as holo). Phone-song cover path not yet seen on screen. Uncommitted (w
   cybersyn/comrade/music/desk_volume {"v","ok"} + cmd {"op":"desk_volume","v":N}; the stream is found by
   oppo-usb-audio.service's cgroup pids (a second ffmpeg 'record' stream exists). RemoteService subscribes + publishes.
 - Verified: bridge set 82 -> 70 -> 82 % end to end; 0.23.0 / 1009 installed, user tested on the phone.
+
+## 2026-11-19 — 0.24.0: auto shuffle after the queue + shelf tab above the video (installed, uncommitted, user has not tested yet)
+
+User: "when I play anything and the given however many songs have played to the end of the playlist, it then just
+automatically switches over to shuffle all computed songs on the device" + "can the pull out tab be sorted above a
+fullscreen video?"
+
+- `PlayerService.autoShuffle()`: on `eof-reached` (keep-open=yes -> only after the LAST queue entry, never with a loop
+  mode on) read `~/.config/float-mpv/computed.m3u` (absolute paths), shuffle in Java into `<cache>/auto-shuffle.m3u`,
+  `loadlist ... replace`, unpause. Runs again by itself when that shuffle runs out. No screen pops up.
+  Off switch: marker file `~/.config/float-mpv/no-auto-shuffle`. No list / empty list = the queue just ends (as before).
+- `computed.m3u` is NOT written by the app. Interim list 2026-11-19 (made on comrade, title match against
+  features_v2): 3 songs, because the phone holds 16 audio files until the library push. The push step must write the
+  real list from its manifest (local path <-> song id with a pack) and keep it current (daily sync).
+- `PlayerControls.raise()` (called from `VideoOverlay.show()` right after `wm.addView`): removes and re-adds the shelf
+  window so it is the last-added overlay = above the video. Same LayoutParams object (`overlayLp`).
+- Desktop: nothing changed. The desktop queue already is the analysed shuffle with loop-playlist=inf; songs added from
+  the phone are inserted into it, so it carries on with the shuffle after them. Open question to the user: which
+  desktop case he means beyond that.
+- Build: `./gradlew assembleRelease`; install `blazer-sysapp-update install com.termux.window <apk>`; then
+  `su -c 'am startservice --user 0 -n com.termux.window/.remote.RemoteService -a com.termux.window.action.REMOTE_ENSURE'`.

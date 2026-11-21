@@ -94,6 +94,7 @@ final class VideoOverlay implements SurfaceHolder.Callback, PlayerService.Listen
         surface.setClipBounds(new Rect(0, 0, 0, 0));         // hidden until the static peaks
         try { wm.addView(root, lp); added = true; L("shown"); }
         catch (RuntimeException e) { L("refused: " + e); surface.setClipBounds(null); return; }
+        PlayerControls.raise();                      // the shelf tab stays reachable above the video (0.24.0)
         appear();
 
         svc.setUi(this);

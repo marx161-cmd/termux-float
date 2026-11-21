@@ -367,6 +367,37 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
     }
     void onScreenShown() { Log.i(TAG, "screen shown"); }
 
+    /**
+     * 0.24.0 (user, 2026-11-19): whatever was playing, when the LAST entry of the queue has played to its end
+     * (keep-open: eof-reached only fires there; never with a loop mode on), carry on with a shuffle of all "computed"
+     * songs on the phone = the list ~/.config/float-mpv/computed.m3u (absolute paths, one per line; written from
+     * comrade: local files that have a song-cache pack). Shuffled HERE into a fresh list per run, so the first song
+     * differs each time and the shuffle starts over by itself when it runs out. No list / empty list, or the marker
+     * file ~/.config/float-mpv/no-auto-shuffle: the queue just ends, as before.
+     */
+    private void autoShuffle() {
+        if (!live() || !eof) return;
+        java.io.File dir = new java.io.File(FloatMpvConfig.DIR);
+        java.io.File src = new java.io.File(dir, "computed.m3u");
+        if (new java.io.File(dir, "no-auto-shuffle").exists() || !src.isFile()) { Log.i(TAG, "queue ended (no auto shuffle)"); return; }
+        try {
+            java.util.ArrayList<String> songs = new java.util.ArrayList<>();
+            try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(src))) {
+                for (String l; (l = r.readLine()) != null; ) { l = l.trim(); if (!l.isEmpty() && !l.startsWith("#")) songs.add(l); }
+            }
+            if (songs.isEmpty()) { Log.i(TAG, "queue ended (computed.m3u is empty)"); return; }
+            java.util.Collections.shuffle(songs);
+            java.io.File out = new java.io.File(getCacheDir(), "auto-shuffle.m3u");
+            try (java.io.PrintWriter w = new java.io.PrintWriter(out)) { for (String l : songs) w.println(l); }
+            Log.i(TAG, "queue ended -> shuffle of " + songs.size() + " computed songs");
+            screenForNextLoad = false;                       // carries on quietly: no screen popping up
+            MpvBridge.commandAsync(new String[]{"loadlist", out.getPath(), "replace"});
+            MpvBridge.setPropertyAsync("pause", "no");
+        } catch (java.io.IOException e) {
+            Log.w(TAG, "auto shuffle failed: " + e);
+        }
+    }
+
     /** Append to mpv's playlist (browser: rest of folder, long-press). */
     void enqueue(String path) { enqueue(path, null); }
     void enqueue(String path, String opts) {
@@ -555,7 +586,7 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
         else if ("media-title".equals(name) && value != null) { title = value; main.post(this::refresh); }
         else if ("duration".equals(name)) { duration = num(value); main.post(this::refresh); }
         else if ("metadata/by-key/artist".equals(name)) { artist = value; main.post(this::refresh); }
-        else if ("eof-reached".equals(name)) { eof = "yes".equals(value); main.post(this::refresh); }
+        else if ("eof-reached".equals(name)) { eof = "yes".equals(value); main.post(this::refresh); if (eof) main.post(this::autoShuffle); }
         else if ("volume".equals(name)) volume = num(value);
         else if ("path".equals(name)) path = value;
         else if ("idle-active".equals(name)) { idle = "yes".equals(value); main.post(this::refresh); }

@@ -382,6 +382,15 @@ final class PlayerControls {
     /** Permanent: put the tab up as its own overlay window (RemoteService at boot; the player screen re-ensures). */
     static void up(Context any) { get(any).ensureOverlay(); }
     static void down() { if (shared != null) shared.removeOverlay(); }
+    /** 0.24.0 (user): overlay windows of one type stack in the order they were added, so the video overlay, put up
+     *  later, covered the tab. Called right after the video window is added: take the tab off and put it back = on top. */
+    static void raise() { if (shared != null) shared.raiseOverlay(); }
+    private WindowManager.LayoutParams overlayLp;
+    private void raiseOverlay() {
+        if (!overlaid || overlayLp == null) return;
+        try { wm.removeViewImmediate(win); wm.addView(win, overlayLp); }
+        catch (RuntimeException e) { overlaid = false; android.util.Log.w(PlayerService.TAG, "shelf raise failed: " + e); ensureOverlay(); }
+    }
 
     private boolean ensureOverlay() {
         if (overlaid) return true;
@@ -399,6 +408,7 @@ final class PlayerControls {
                 p.y = dp(c, TOP_Y);
                 p.setTitle("FloatControls");
                 wm.addView(win, p);
+                overlayLp = p;
                 overlaid = true;
                 android.util.Log.i(PlayerService.TAG, "shelf tab up");
         } catch (RuntimeException e) {              // no overlay permission: only inside the player screen
