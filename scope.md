@@ -488,3 +488,80 @@ Agreed with the user from screenshots (Music tab over /sdcard/Music = wanted loo
   all STACKED (after earlier stacks, before the shuffle). Queue empty -> the desktop shuffle of all analysed songs
   goes on (already so: the mpv playlist IS that shuffle; nothing new built). Hold a track = the old per-song menu.
 - Not changed: Queue tab, Local / YT sources.
+
+## 2026-11-25 — 0.26.0: tidy artist names, exclude / rename an artist, search keeps artists + albums (installed, user has not judged yet)
+
+User: artists "named strangely, sometimes with numbers in front, sometimes two different kinds to write them, which
+clutters the thing massively"; "no way to exclude an artist"; "tap and hold on an artist and then get a pop-up ... one
+of these bits be just exclude ... from the view there and also from the random shuffle"; "when I search ... I can only
+hit play on a single song, but not on a whole album anymore".
+
+- Bridge (`~/bin/music-queue-bridge`, backup `.bak-20261125-artists`): `tidy_artists()` gives ONE spelling per browse
+  artist ("ar"): case / accents / leading "The" / spaces + punctuation ignored when comparing (`art_key`), the most
+  used spelling shown; a glued-on track number goes ("07 Knorkator", "04. Sido", "02 02 Den Pleasure") but only when
+  the rest is an artist here, several numbers carry the same name, there are two numbers, or the number has a dot
+  ("3 Doors Down", "50 Cent", "45 Grave" stay); broken end characters from mis-read tags cut ("Sido" + one Hangul
+  glyph), "_" -> space, unicode hyphen -> "-". Measured: 3,133 artist names -> 2,983 (18,204 songs).
+- New files in `~/.local/share/shader-backdrop/`: `excluded_artists.txt` (key TAB name), `artist_alias.tsv`
+  (key TAB shown name), `excluded_artist_srcs.txt` (written by the bridge on every library build).
+- New cmds: `artist_exclude{name,on}` -> that artist's songs carry `"xa": true`, its songs still ahead in the running
+  mpv queue are removed (the playing one plays out); `artist_rename{name,to}` (`to` = an existing artist merges the two,
+  `to` empty = automatic name again). Songs stay analysed (this is NOT the per-song `.excluded` marker).
+- `~/bin/shader-music` build_list (backup `.bak-20261125-artists`) leaves out everything in
+  `excluded_artist_srcs.txt` -> excluded artists never get into a new shuffle.
+- Float: hold an ARTIST row = menu "▶ Stack all on desktop / Exclude artist / Rename / merge…". Excluded artists are
+  gone from the artist list and from search; the artist list's LAST row "Excluded artists" opens them, hold one there
+  = "Include again". Search = matching artists (with ▶), then albums (with ▶; an artist query lists all its albums,
+  the album row names its artist), then songs; opening an artist / album from the results and Back returns to the
+  results (Back order: album -> artist -> results -> empty search). `MusicData.search()`, `browse(items, hidden)`.
+- Verified: bridge dry run on the real library; live exclude + undo of a one-song artist through MQTT (ack ok, files
+  written, shuffle list builder runs: 18,137 songs); unit tests (MusicDataTest) pass; 0.26.0 / 1012 installed.
+  NOT verified: anything on the phone's screen (hold menu, rename dialog, search rows) -- the user judges.
+- Not touched: the phone's own Local library and its auto shuffle (`computed.m3u`), the YT tab.
+- **0.26.1 (same day, user):** "sort all artists that only have a single song to the end of the list"; "the exclude
+  list, can we merge that with the exclude list I steered via the thumbs down feature". Thumbs-down songs (`ign`, the
+  per-song `.excluded` markers; 66 in the library) are now hidden from browse + search like excluded artists and listed
+  with them behind the last row, now called "Excluded" (artists first, then the songs; hold a song = "Include again").
+  The track hold menu gains "Exclude song (thumbs down)" (cmd `ignore`, the marker shader-music's thumb-down writes).
+- **0.30.0 / 1019 (2026-11-26, user: "the shuffle that basically shuffles after similar songs ... from the songs we have in
+  my favorites"; installed, uncommitted):** Favs tab of the comrade face gets "≈ Similar to this song" = cmd
+  `start{list:"similar"}` -> `shader-music similar` -> `~/bin/similar-shuffle` (a walk from the playing song through the
+  favourites along the genre tagger's per-song fingerprint; 400 songs, played in order). Not in the local (phone) face yet.
+- **0.29.0 / 1018 (2026-11-26, user: the slide-out has folder = LOCAL, computer = comrade, play = YT Music; "now it's
+  strangely mixed. Couldn't we move the Samba linked files to the local folder tab so it's properly separated";
+  installed, NOT seen on screen, uncommitted) -- SUPERSEDES the DESK / PHONE switch of 0.28.x (removed):** ComradeActivity
+  has two faces. Comrade icon = the desktop's queue + library exactly as before (+ the "★ Favs" tab, one button
+  "Shuffle all favourites" = desktop). Local browser -> Music tab (while /sdcard/Music is empty) opens the same class
+  with extra `local`: tabs "‹ Files · Queue · Music · ★ Favs", everything plays on THIS phone over comrade's Samba share
+  (tap song = it + rest of album, ▶ album / artist, "Shuffle all favourites", start-all / start-favs buttons), the
+  Queue tab = the phone's mpv playlist, prev / pause / next / reshuffle / stop drive the phone's mpv, the now line shows
+  the phone's song. Nothing in the local face is sent to the desktop player (favourite / exclude still go to comrade:
+  they are library facts).
+- **0.28.1 / 1017 (2026-11-26, user: "I can't see the queue on the phone"; installed, not seen on screen, uncommitted):**
+  with the target on PHONE the Queue tab shows THIS phone's mpv playlist (`readPhoneQueue`: playlist-count / -pos /
+  playlist/N/filename, names from the library by smb url; re-read every 2 s; tap = jump; no drag / swipe). The two Favs
+  buttons also set the target. Verified from the phone's log the same night: a song streamed over smb DOES get its v2
+  pack (`SongInput state cached Depeche Mode - Precious.npz`, route phone:speaker, src session com.termux.window).
+- **0.28.0 / 1016 (2026-11-26, user: "a way to shuffle all on the desktop ... and a way to samba shuffle all on the
+  phone ... for when I'm away"; "another tab with favorites"; installed, tests pass, NOT seen on screen, local smb list
+  playback NOT heard, uncommitted):** the phone keeps no music now (he deleted /sdcard/Music). (1) Third tab "★ Favs" =
+  the library tab cut down to favourite artists + single thumbed songs (`favOnly`; internally still TAB_LIBRARY), with
+  two buttons on top: "▶ Shuffle on DESKTOP" (cmd start favs) and "▶ Shuffle on PHONE" (`shuffleHere(true)`). (2) A
+  target switch in the transport row, "▸ DESK" / "▸ PHONE" (pref `comrade/here`): on PHONE a tapped song (+ rest of its
+  album), ▶ on an album / artist and the two start buttons play HERE = `playHereList` -> PlayerService ACTION_PLAY with
+  `uri` + `queue` of smb:// URLs (max 400 per list; when it ends, autoShuffle carries on with computed.m3u, which
+  comrade's `~/bin/float-shuffle-sync` now fills with the favourites as smb URLs). prev / pause / next in that row still
+  drive the DESKTOP.
+- **0.27.0 / 1015 (2026-11-26, user: "tap and hold an artist ... a tap to favorite it entirely ... thumb up again
+  favorites the band"; installed, tests pass, on-screen look not verified, uncommitted):** artist hold menu gets
+  "☆ Favourite artist" (cmd `artist_fav{name,on}`); favourite artists show "★ name" in teal and come FIRST (the bridge's
+  `artist_order`); songs carry `"fa"`. The thumb-up on the PLAYING song (notification -> `shader-music thumb-up` ->
+  bridge op `thumb_up`): 1st = the song, again = its artist, again = the song's thumb off (the artist stays; artist off =
+  hold menu). The star on a song ROW stays a plain toggle. Bridge files `fav_artists.txt`, `fav_artist_srcs.txt`;
+  `shader-music favs` shuffles thumbed songs + all songs of favourite artists.
+- **0.26.2 (same day, user: "how we sort stuff ... just lives in a settings file on the AMD box and the MPV just reads
+  that"):** `~/.config/music-queue-bridge/library.json` on comrade (`single_song_artists` last | mixed | hide, `sort`
+  name | songs, `unknown_last`). The bridge sends `artist_order` (names in display order) with the library; Float
+  follows it (`MusicData.ordered`) and no longer decides the order; a name left out is not listed but still found by
+  search. Edit the file -> republished within a minute, no app rebuild. Measured: 2,957 artists listed, the 969 with
+  more than one song first, "Unknown" last. Installed 0.26.2 / 1014; on-screen look not verified.

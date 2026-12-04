@@ -118,8 +118,22 @@ public class BrowseActivity extends Activity {
     }
 
     private void openTab(int t) {
+        // 0.29.0 (2026-11-26): the phone keeps no music; the Music tab = comrade's library streamed over Samba, played
+        // by THIS phone (ComradeActivity's local face). /sdcard/Music still opens here when it has files again.
+        if (t == TAB_MUSIC && isEmptyDir(MUSIC)) {
+            startActivity(new Intent(this, ComradeActivity.class).putExtra("local", true));
+            overridePendingTransition(0, 0);
+            return;
+        }
         tab = t;
         if (t == TAB_FAVS) show(null); else show(t == TAB_MUSIC ? MUSIC : MOVIES);
+    }
+
+    private static boolean isEmptyDir(File d) {
+        String[] l = d.list();
+        if (l == null) return true;
+        for (String n : l) if (!n.startsWith(".")) return false;
+        return true;
     }
 
     /** dir null = the Favorites list. */

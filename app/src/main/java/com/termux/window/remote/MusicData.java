@@ -36,6 +36,10 @@ public final class MusicData {
         public double dur, bpm;
         public int stage;
         public boolean fav, ignored;
+        /** Library only (bridge 2026-11-25): this song's artist is excluded (hidden from browse / search / shuffle). */
+        public boolean hidden;
+        /** Library only (bridge 2026-11-26): this song's artist is a favourite artist. */
+        public boolean favArtist;
         String hay;                                   // lowercase search text
 
         public String subtitle() {
@@ -76,6 +80,8 @@ public final class MusicData {
         public long rev;
         public final Map<String, String> smbMap = new LinkedHashMap<>();
         public final List<Song> items = new ArrayList<>();
+        /** Bridge 2026-11-25: artist names in display order (comrade's library.json decides); null = not sent. */
+        public List<String> artistOrder;
     }
 
     /** gzip (as published) or plain JSON bytes -> text. */
@@ -103,6 +109,8 @@ public final class MusicData {
         s.stage = o.optInt("stage", 0);
         s.fav = o.optBoolean("fav", false);
         s.ignored = o.optBoolean("ign", false);
+        s.hidden = o.optBoolean("xa", false);
+        s.favArtist = o.optBoolean("fa", false);
         s.albumArtist = o.optString("ar", "");
         s.year = o.optInt("y", 0);
         s.trackNo = o.optString("n", "");
@@ -143,6 +151,8 @@ public final class MusicData {
         if (m != null) for (Iterator<String> it = m.keys(); it.hasNext(); ) { String k = it.next(); l.smbMap.put(k, m.getString(k)); }
         JSONArray a = j.optJSONArray("items");
         if (a != null) for (int i = 0; i < a.length(); i++) l.items.add(song(a.getJSONObject(i)));
+        JSONArray o = j.optJSONArray("artist_order");
+        if (o != null) { l.artistOrder = new ArrayList<>(); for (int i = 0; i < o.length(); i++) l.artistOrder.add(o.getString(i)); }
         return l;
     }
 
@@ -154,6 +164,7 @@ public final class MusicData {
         public int year;                     // earliest year of its songs, 0 = unknown
         public String cover = "";
         public final List<Song> tracks = new ArrayList<>();
+        public Artist artist;                // set by browse()
         public boolean singles() { return name.isEmpty(); }
         public String title() { return singles() ? SINGLES : name; }
     }
@@ -163,6 +174,8 @@ public final class MusicData {
         public String cover = "";            // = the first album's cover (like the local browser's artist folders)
         public final List<Album> albums = new ArrayList<>();
         public int songs;
+        /** A favourite artist (0.27.0): the bridge lists these first; all its songs are in the favourites shuffle. */
+        public boolean fav;
         public String title() { return name.isEmpty() ? UNKNOWN : name; }
 
         /** Everything in browse order: albums by year, then the singles. */
@@ -178,14 +191,19 @@ public final class MusicData {
      * then by name; "Singles / other" last) -> tracks by track number (A1 < A2 < B1; no number after numbered,
      * then by title).
      */
-    public static List<Artist> browse(List<Song> items) {
+    public static List<Artist> browse(List<Song> items) { return browse(items, false); }
+
+    /** The same grouping over only the songs of excluded artists (hidden = true) or only the others (false). */
+    public static List<Artist> browse(List<Song> items, boolean hidden) {
         Map<String, Artist> artists = new LinkedHashMap<>();
         Map<String, Map<String, Album>> albums = new LinkedHashMap<>();
         for (Song s : items) {
+            if (hidden ? !s.hidden : (s.hidden || s.ignored)) continue;   // main view: no excluded artist, no thumbs-down song
             String ak = s.albumArtist.toLowerCase(Locale.ROOT);
             Artist a = artists.get(ak);
             if (a == null) { a = new Artist(); a.name = s.albumArtist; artists.put(ak, a); albums.put(ak, new LinkedHashMap<>()); }
             a.songs++;
+            if (s.favArtist) a.fav = true;
             String alk = s.album == null ? "" : s.album.toLowerCase(Locale.ROOT);
             Album al = albums.get(ak).get(alk);
             if (al == null) { al = new Album(); al.name = s.album == null ? "" : s.album; albums.get(ak).put(alk, al); }
@@ -201,6 +219,7 @@ public final class MusicData {
                 return x.name.compareToIgnoreCase(y.name);
             });
             for (Album al : a.albums) {
+                al.artist = a;
                 al.tracks.sort((x, y) -> {
                     int c = compareTrackNo(x.trackNo, y.trackNo);
                     return c != 0 ? c : x.title.compareToIgnoreCase(y.title);
@@ -211,7 +230,32 @@ public final class MusicData {
         }
         out.sort((x, y) -> {
             if (x.name.isEmpty() != y.name.isEmpty()) return x.name.isEmpty() ? 1 : -1;
+            if ((x.songs == 1) != (y.songs == 1)) return x.songs == 1 ? 1 : -1;      // one-song artists after the rest (0.26.1)
             return x.name.compareToIgnoreCase(y.name);
+        });
+        return out;
+    }
+
+    /**
+     * The artist list as comrade wants it shown (0.26.2): follow {@code order} (names, case-insensitive); an artist
+     * not in it is left out of the list (search still finds it). order == null -> the list as browse() sorted it.
+     */
+    public static List<Artist> ordered(List<Artist> artists, List<String> order) {
+        if (order == null) return new ArrayList<>(artists);
+        Map<String, Artist> by = new LinkedHashMap<>();
+        for (Artist a : artists) by.put(a.name.toLowerCase(Locale.ROOT), a);
+        List<Artist> out = new ArrayList<>();
+        for (String n : order) { Artist a = by.remove(n.toLowerCase(Locale.ROOT)); if (a != null) out.add(a); }
+        return out;
+    }
+
+    /** Thumbs-down songs (the desktop's per-song exclude) whose artist is not excluded as a whole, by artist, title. */
+    public static List<Song> thumbsDown(List<Song> items) {
+        List<Song> out = new ArrayList<>();
+        for (Song s : items) if (s.ignored && !s.hidden) out.add(s);
+        out.sort((x, y) -> {
+            int c = x.artist.compareToIgnoreCase(y.artist);
+            return c != 0 ? c : x.title.compareToIgnoreCase(y.title);
         });
         return out;
     }
@@ -253,10 +297,40 @@ public final class MusicData {
         List<Song> out = new ArrayList<>();
         outer:
         for (Song s : all) {
+            if (s.hidden || s.ignored) continue;
             for (String w : words) if (!s.hay.contains(w)) continue outer;
             out.add(s);
         }
         return out;
+    }
+
+    /**
+     * Search results in browse form (2026-11-25): matching ARTISTS (every word in the name), then ALBUMS (every word in
+     * "artist album"; so an artist query lists all of that artist's albums), then the matching songs. Artists and
+     * albums keep their play buttons. {@code counts} (length 3, may be null) receives artists / albums / songs.
+     */
+    public static List<Object> search(List<Artist> artists, List<Song> all, String query, int[] counts) {
+        List<Object> out = new ArrayList<>();
+        String q = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
+        if (q.isEmpty()) return out;
+        String[] words = q.split("\\s+");
+        List<Album> albums = new ArrayList<>();
+        for (Artist a : artists) {
+            String an = a.title().toLowerCase(Locale.ROOT);
+            if (hasAll(an, words)) out.add(a);
+            for (Album al : a.albums) if (!al.singles() && hasAll(an + " " + al.name.toLowerCase(Locale.ROOT), words)) albums.add(al);
+        }
+        int na = out.size();
+        out.addAll(albums);
+        List<Song> songs = filter(all, query);
+        out.addAll(songs);
+        if (counts != null && counts.length >= 3) { counts[0] = na; counts[1] = albums.size(); counts[2] = songs.size(); }
+        return out;
+    }
+
+    private static boolean hasAll(String hay, String[] words) {
+        for (String w : words) if (!hay.contains(w)) return false;
+        return true;
     }
 
     /**
@@ -308,6 +382,14 @@ public final class MusicData {
     /** Ask the bridge for cover thumbnails; they arrive on cover/<id>. */
     public static String cmdCovers(List<String> ids) { return cmd("covers", "ids", new JSONArray(ids)); }
     public static String cmdFav(String src) { return cmd("fav", "src", src); }
+    /** Toggle the desktop's thumbs-down on a song (never shuffled; same marker as shader-music thumb-down). */
+    public static String cmdIgnore(String src) { return cmd("ignore", "src", src); }
+    /** Hide (on) / bring back an artist: out of the library view, the running queue and every new desktop shuffle. */
+    public static String cmdArtistExclude(String name, boolean on) { return cmd("artist_exclude", "name", name, "on", on); }
+    /** Show artist {@code name} as {@code to}; an existing artist's name merges the two; "" = automatic name again. */
+    /** Favourite (on) / un-favourite a whole artist: first in the list, all its songs in the favourites shuffle. */
+    public static String cmdArtistFav(String name, boolean on) { return cmd("artist_fav", "name", name, "on", on); }
+    public static String cmdArtistRename(String name, String to) { return cmd("artist_rename", "name", name, "to", to); }
     public static String cmdStart(boolean favs) { return cmd("start", "list", favs ? "favs" : "all"); }
 
     /** {"op": op, k1: v1, ...}. */

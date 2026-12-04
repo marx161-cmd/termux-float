@@ -117,17 +117,17 @@ public class MusicDataTest {
                 it("/m/a1", "Ace", "ABBA", "Arrival", "ABBA", 0, "1", "")) + "]}";
         List<MusicData.Artist> as = MusicData.browse(MusicData.parseLibrary(lib.getBytes(StandardCharsets.UTF_8)).items);
         assertEquals(3, as.size());
-        assertEquals("ABBA", as.get(0).title());
-        assertEquals("Pink Floyd", as.get(1).title());          // case-insensitive artist grouping
+        assertEquals("Pink Floyd", as.get(0).title());          // case-insensitive artist grouping
+        assertEquals("ABBA", as.get(1).title());                // 0.26.1: one-song artists after the rest
         assertEquals("Unknown", as.get(2).title());             // no artist -> Unknown, last
-        MusicData.Artist pf = as.get(1);
+        MusicData.Artist pf = as.get(0);
         assertEquals(6, pf.songs);
         assertEquals(3, pf.albums.size());
         assertEquals("The Dark Side of the Moon", pf.albums.get(0).title());   // by year
         assertEquals("The Wall", pf.albums.get(1).title());
         assertEquals("Singles / other", pf.albums.get(2).title());           // no album -> singles, last
         assertEquals("mb-dsotm", pf.cover);                      // artist picture = first album's cover
-        assertEquals("", as.get(0).cover);
+        assertEquals("", as.get(1).cover);
         MusicData.Album wall = pf.albums.get(1);
         assertEquals("mb-wall", wall.cover);
         assertEquals("In the Flesh?", wall.tracks.get(0).title);  // A1 < A10 < B1
@@ -146,5 +146,57 @@ public class MusicDataTest {
         assertEquals("stack", st.getString("op"));
         assertEquals("/m/w2", st.getJSONArray("srcs").getString(0));
         assertEquals("covers", new JSONObject(MusicData.cmdCovers(java.util.Arrays.asList("a", "b"))).getString("op"));
+    }
+
+    // 0.27.0 (2026-11-26): "fa" on a song = its artist is a favourite artist
+    @Test public void favouriteArtistFlag() throws Exception {
+        String lib = "{\"rev\":1,\"items\":["
+                + "{\"src\":\"/m/a1.mp3\",\"t\":\"One\",\"a\":\"Loved\",\"ar\":\"Loved\",\"al\":\"\",\"fa\":true},"
+                + "{\"src\":\"/m/b1.mp3\",\"t\":\"Two\",\"a\":\"Other\",\"ar\":\"Other\",\"al\":\"\"}]}";
+        MusicData.Library l = MusicData.parseLibrary(lib.getBytes(StandardCharsets.UTF_8));
+        for (MusicData.Artist a : MusicData.browse(l.items)) assertEquals(a.name.equals("Loved"), a.fav);
+        JSONObject c = new JSONObject(MusicData.cmdArtistFav("Loved", true));
+        assertEquals("artist_fav", c.getString("op"));
+        assertTrue(c.getBoolean("on"));
+    }
+
+    // 0.26.0 (2026-11-25): search keeps artists + albums; excluded artists ("xa") are out of browse and search
+    @Test public void searchListsArtistsAlbumsSongsAndSkipsExcluded() throws Exception {
+        String lib = "{\"rev\":1,\"items\":["
+                + "{\"src\":\"/m/a1.mp3\",\"t\":\"Aerials\",\"a\":\"System of a Down\",\"ar\":\"System of a Down\",\"al\":\"Toxicity\",\"y\":2001,\"n\":\"14\"},"
+                + "{\"src\":\"/m/a2.mp3\",\"t\":\"B.Y.O.B.\",\"a\":\"System of a Down\",\"ar\":\"System of a Down\",\"al\":\"Mezmerize\",\"y\":2005,\"n\":\"2\"},"
+                + "{\"src\":\"/m/a3.mp3\",\"t\":\"Loose\",\"a\":\"System of a Down\",\"ar\":\"System of a Down\",\"al\":\"\"},"
+                + "{\"src\":\"/m/b1.mp3\",\"t\":\"Down with it\",\"a\":\"Other\",\"ar\":\"Other\",\"al\":\"System\"},"
+                + "{\"src\":\"/m/c1.mp3\",\"t\":\"System down\",\"a\":\"Gone\",\"ar\":\"Gone\",\"al\":\"X\",\"xa\":true}]}";
+        MusicData.Library l = MusicData.parseLibrary(lib.getBytes(StandardCharsets.UTF_8));
+        List<MusicData.Artist> as = MusicData.browse(l.items);
+        assertEquals(2, as.size());                                   // "Gone" is excluded
+        List<MusicData.Artist> hidden = MusicData.browse(l.items, true);
+        assertEquals(1, hidden.size());
+        assertEquals("Gone", hidden.get(0).name);
+        int[] n = new int[3];
+        List<Object> r = MusicData.search(as, l.items, "system down", n);
+        assertEquals(1, n[0]);                                        // the artist
+        assertEquals(2, n[1]);                                        // its two albums (no "Singles", not Other's "System")
+        assertEquals(4, n[2]);                                        // 3 of its songs + "Down with it"; the excluded one is out
+        assertTrue(r.get(0) instanceof MusicData.Artist);
+        assertTrue(r.get(1) instanceof MusicData.Album);
+        assertEquals("System of a Down", ((MusicData.Album) r.get(1)).artist.name);
+        assertEquals("Other", as.get(1).name);                        // 0.26.1: a one-song artist sorts after the rest
+    }
+
+    // 0.26.2: comrade sends the artist order; the phone follows it and leaves out what is not in it
+    @Test public void artistOrderFromComrade() throws Exception {
+        String lib = "{\"rev\":1,\"artist_order\":[\"zed\",\"Abc\"],\"items\":["
+                + "{\"src\":\"/m/1\",\"t\":\"a\",\"a\":\"Abc\",\"ar\":\"Abc\"},"
+                + "{\"src\":\"/m/2\",\"t\":\"b\",\"a\":\"Zed\",\"ar\":\"Zed\"},"
+                + "{\"src\":\"/m/3\",\"t\":\"c\",\"a\":\"Mid\",\"ar\":\"Mid\"}]}";
+        MusicData.Library l = MusicData.parseLibrary(lib.getBytes(StandardCharsets.UTF_8));
+        List<MusicData.Artist> all = MusicData.browse(l.items);
+        List<MusicData.Artist> shown = MusicData.ordered(all, l.artistOrder);
+        assertEquals(2, shown.size());
+        assertEquals("Zed", shown.get(0).name);
+        assertEquals("Abc", shown.get(1).name);
+        assertEquals(3, MusicData.ordered(all, null).size());
     }
 }

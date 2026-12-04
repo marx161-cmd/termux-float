@@ -45,13 +45,16 @@ import java.util.List;
  * phone's own Music browser; covers come from the bridge (ComradeCovers). Tap a track = stack it + the rest of its
  * album into the desktop queue; ▶ on an album / artist = stack all of it in order; when the stack has played the
  * desktop carries on with its shuffle of all analysed songs. Hold a track = desktop now / next / end, play here
- * (smb://), fav. Search (title, artist, album) = flat track list.
+ * (smb://), fav. Search (0.26.0, 2026-11-25) = matching artists, then albums (both with their ▶), then tracks; an
+ * artist / album opened from the results goes back to the results. Hold an ARTIST = stack / exclude / rename-merge;
+ * excluded artists sit behind the last row of the artist list ("Excluded artists"), hold one there to bring it back.
  * Header = what comrade plays + prev / play-pause / next (cybersyn-relay MPRIS) + reshuffle / start all / favs / stop.
  * Talks to comrade's music-queue-bridge through MusicLink, which lives only while this screen is open.
  * Same see-through cyberpunk look as the browser.
  */
 public class ComradeActivity extends Activity implements MusicLink.Listener {
     private static final int TAB_QUEUE = 0, TAB_LIBRARY = 1;
+    private static final Object HIDDEN_ROW = new Object();          // last row of the artist list: opens the excluded artists
     private static final int RED = 0xFFFF0062, DIM_RED = 0xB3FF0062, TEXT = 0xFFE6FFFB;
 
     private MusicLink link;
@@ -71,6 +74,10 @@ public class ComradeActivity extends Activity implements MusicLink.Listener {
     private final List<MusicData.Song> rows = new ArrayList<>();     // queue tab
     private final List<Object> libRows = new ArrayList<>();         // library tab: Artist / Album / Song
     private List<MusicData.Artist> artists = new ArrayList<>();
+    private List<MusicData.Artist> allArtists = new ArrayList<>();     // every visible artist (search); artists = as listed
+    private List<MusicData.Artist> hiddenArtists = new ArrayList<>();
+    private List<MusicData.Song> downSongs = new ArrayList<>();        // thumbs-down songs (shown with the excluded artists)
+    private boolean showHidden;                   // the "Excluded artists" level
     private final java.util.Map<String, MusicData.Album> albumOf = new java.util.HashMap<>();
     private MusicData.Artist curArtist;
     private MusicData.Album curAlbum;
@@ -82,6 +89,12 @@ public class ComradeActivity extends Activity implements MusicLink.Listener {
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        // 0.29.0 (2026-11-26, user: "move the Samba linked files to the local folder tab so it's properly separated"):
+        // this screen has TWO faces. Opened from the comrade icon = the DESKTOP's queue + library, as always. Opened
+        // from the local browser's Music tab (extra "local") = the same library played by THIS phone over comrade's
+        // Samba share: its own queue, its own transport, nothing sent to the desktop player.
+        local = getIntent().getBooleanExtra("local", false);
+        here = local;
         float density = getResources().getDisplayMetrics().density;
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -93,9 +106,16 @@ public class ComradeActivity extends Activity implements MusicLink.Listener {
         tabs.setPadding(dp(8), 0, dp(4), 0);
         tabs.setBackground(new com.termux.window.skin.CutPanel(density));
         tabs.setGravity(Gravity.CENTER_VERTICAL);
-        String[] names = {"☭ Queue", "Library"};
-        int[] ids = {R.id.comrade_tab_queue, R.id.comrade_tab_library};
+        String[] names = local ? new String[]{"Queue", "Music", "★ Favs"} : new String[]{"☭ Queue", "Library", "★ Favs"};      // 0.28.0: third tab = the library cut down to favourites
+        int[] ids = {R.id.comrade_tab_queue, R.id.comrade_tab_library, View.generateViewId()};
         tabViews = new TextView[names.length];
+        if (local) {
+            TextView back = label("‹ Files", 16, DIM_RED);
+            back.setPadding(dp(12), dp(12), dp(12), dp(12));
+            back.setBackground(ripple(false));
+            back.setOnClickListener(v -> finish());
+            tabs.addView(back);
+        }
         for (int i = 0; i < names.length; i++) {
             TextView t = label(names[i], 16, TEXT);
             t.setPadding(dp(12), dp(12), dp(12), dp(12));
@@ -127,24 +147,33 @@ public class ComradeActivity extends Activity implements MusicLink.Listener {
         LinearLayout tr = new LinearLayout(this);
         tr.setGravity(Gravity.CENTER_VERTICAL);
         tr.setPadding(dp(8), 0, dp(8), dp(4));
-        tr.addView(button(R.id.comrade_prev, R.drawable.ic_skip_previous, "Previous", v -> link.relay("mpris.prev")));
+        tr.addView(button(R.id.comrade_prev, R.drawable.ic_skip_previous, "Previous", v -> { if (local) mpv("playlist-prev"); else link.relay("mpris.prev"); }));
         playPause = button(R.id.comrade_playpause, R.drawable.ic_pause, "Pause", v -> {
+            if (local) {
+                if (PlayerService.get() == null || viewQueue() == null || viewQueue().items.isEmpty()) shuffleHere(true);
+                else mpv("cycle", "pause");
+                list.postDelayed(phonePoll, 300);
+                return;
+            }
             if (queue == null || !queue.running) { link.send(MusicData.cmdStart(false)); return; }
             link.relay(queue.paused ? "mpris.play" : "mpris.pause");
         });
         tr.addView(playPause);
-        tr.addView(button(R.id.comrade_next, R.drawable.ic_skip_next, "Next", v -> link.relay("mpris.next")));
+        tr.addView(button(R.id.comrade_next, R.drawable.ic_skip_next, "Next", v -> { if (local) mpv("playlist-next"); else link.relay("mpris.next"); }));
         tr.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
         tr.addView(button(R.id.comrade_reshuffle, R.drawable.ic_shuffle, "Reshuffle the queue", v -> {
-            link.send(MusicData.cmd("shuffle"));
+            if (local) mpv("playlist-shuffle"); else link.send(MusicData.cmd("shuffle"));
             toast("reshuffled");
         }));
         tr.addView(button(R.id.comrade_start_all, R.drawable.ic_music_note, "Start: shuffle all analysed songs",
-                v -> confirm(v, "New shuffle of all songs (replaces the queue)", () -> link.send(MusicData.cmdStart(false)))));
+                v -> confirm(v, local ? "Shuffle all songs here (replaces the queue)" : "New shuffle of all songs (replaces the queue)", () -> { if (here) shuffleHere(false); else link.send(MusicData.cmdStart(false)); })));
         tr.addView(button(R.id.comrade_start_favs, R.drawable.ic_star, "Start: shuffle favourites",
-                v -> confirm(v, "New shuffle of favourites (replaces the queue)", () -> link.send(MusicData.cmdStart(true)))));
+                v -> confirm(v, local ? "Shuffle favourites here (replaces the queue)" : "New shuffle of favourites (replaces the queue)", () -> { if (here) shuffleHere(true); else link.send(MusicData.cmdStart(true)); })));
         ImageButton stop = button(R.id.comrade_stop, R.drawable.ic_close, "Stop desktop music",
-                v -> confirm(v, "Stop the desktop music", () -> link.send(MusicData.cmd("stop"))));
+                v -> confirm(v, local ? "Stop the music on the phone" : "Stop the desktop music", () -> {
+                    if (local) startService(new Intent(this, PlayerService.class).setAction(PlayerService.ACTION_STOP));
+                    else link.send(MusicData.cmd("stop"));
+                }));
         stop.setImageTintList(ColorStateList.valueOf(RED));
         tr.addView(stop);
         root.addView(tr);
@@ -163,7 +192,12 @@ public class ComradeActivity extends Activity implements MusicLink.Listener {
         search.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int a, int b2, int c) {}
             @Override public void onTextChanged(CharSequence s, int a, int b2, int c) {}
-            @Override public void afterTextChanged(Editable e) { if (tab == TAB_LIBRARY) showLibrary(); }
+            @Override public void afterTextChanged(Editable e) {
+                if (tab != TAB_LIBRARY) return;
+                curArtist = null; curAlbum = null; showHidden = false;      // typing = a new search from the top
+                scrollStack.clear();
+                showLibrary();
+            }
         });
         search.setOnEditorActionListener((v, id, ev) -> { hideKeyboard(); return true; });
         LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -174,6 +208,28 @@ public class ComradeActivity extends Activity implements MusicLink.Listener {
         path.setSingleLine(true);
         path.setEllipsize(TextUtils.TruncateAt.START);
         root.addView(path);
+        // ---- favourites tab: the two shuffles (0.28.0) ----
+        favBar = new LinearLayout(this);
+        favBar.setPadding(dp(12), 0, dp(12), dp(6));
+        TextView fd = label("▶  Shuffle all favourites", 15, PlayerControls.TEAL);
+        fd.setPadding(dp(12), dp(14), dp(12), dp(14));
+        fd.setBackground(ripple(false));
+        fd.setGravity(Gravity.CENTER);
+        fd.setOnClickListener(v -> {
+            if (local) shuffleHere(true);
+            else { link.send(MusicData.cmdStart(true)); toast("desktop: shuffle of favourites"); }
+        });
+        favBar.addView(fd, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        if (!local) {       // 0.30.0: a walk from the playing song to similar-sounding favourites (comrade's genre fingerprints)
+            TextView fs = label("≈  Similar to this song", 15, 0xFFFFC857);
+            fs.setPadding(dp(12), dp(14), dp(12), dp(14));
+            fs.setBackground(ripple(false));
+            fs.setGravity(Gravity.CENTER);
+            fs.setOnClickListener(v -> { link.send(MusicData.cmd("start", "list", "similar")); toast("desktop: similar songs, starting from this one"); });
+            favBar.addView(fs, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        }
+        favBar.setVisibility(View.GONE);
+        root.addView(favBar);
 
         // ---- list ----
         list = new RecyclerView(this);
@@ -199,27 +255,91 @@ public class ComradeActivity extends Activity implements MusicLink.Listener {
     }
 
     // ---------------------------------------------------------------- tabs
+    private boolean favOnly;                    // the "★ Favs" tab: the library tab showing favourites only
+    private LinearLayout favBar;
+
     private void openTab(int t) {
+        boolean wasFav = favOnly;
+        favOnly = t == 2;
+        if (t == 2) t = TAB_LIBRARY;
+        if (t == TAB_LIBRARY && favOnly != wasFav) {         // switching between Library and Favs: start at the top level
+            curArtist = null; curAlbum = null; showHidden = false; scrollStack.clear();
+            if (search.getText().length() > 0) search.setText("");
+        }
         tab = t;
+        if (favBar != null) favBar.setVisibility(favOnly ? View.VISIBLE : View.GONE);
         for (int i = 0; i < tabViews.length; i++) {
-            boolean on = i == t;
+            boolean on = i == (favOnly ? 2 : t);
             tabViews[i].setTextColor(on ? PlayerControls.TEAL : DIM_RED);
             tabViews[i].setTypeface(com.termux.window.skin.Skin.font(), on ? Typeface.BOLD : Typeface.NORMAL);
         }
-        search.setVisibility(t == TAB_LIBRARY ? View.VISIBLE : View.GONE);
+        search.setVisibility(t == TAB_LIBRARY && !favOnly ? View.VISIBLE : View.GONE);
         path.setVisibility(t == TAB_LIBRARY ? View.VISIBLE : View.GONE);
         if (t == TAB_QUEUE) { hideKeyboard(); scrolledOnce = false; showQueue(); }
         else showLibrary();
     }
 
+    // 0.28.1 (2026-11-26): with the target on PHONE the Queue tab shows THIS phone's player queue (read-only list,
+    // tap = jump), not the desktop's.
+    private MusicData.Queue phoneQueue;
+    private final Runnable phonePoll = this::phoneTick;
+    private void phoneTick() {
+        if (!local || isFinishing()) return;
+        list.removeCallbacks(phonePoll);
+        if (tab == TAB_QUEUE && !dragging) showQueue();      // re-reads the phone queue and re-arms the poll
+        else { phoneQueue = readPhoneQueue(); list.postDelayed(phonePoll, 2000); }
+        showNow();
+    }
+    private MusicData.Queue viewQueue() { return here ? phoneQueue : queue; }
+
+    /** The local mpv playlist as queue rows; names from the library (smb url -> song), else the file name. */
+    private MusicData.Queue readPhoneQueue() {
+        MusicData.Queue q = new MusicData.Queue();
+        try {
+            if (PlayerService.get() == null) return q;
+            String c = com.termux.window.mpv.MpvBridge.getPropertyString("playlist-count");
+            int n = c == null ? 0 : (int) Double.parseDouble(c);
+            if (n <= 0) return q;
+            String pp = com.termux.window.mpv.MpvBridge.getPropertyString("playlist-pos");
+            q.currentId = pp == null ? -1 : (long) Double.parseDouble(pp);
+            q.running = true;
+            if (urlSongs == null && library != null) {
+                urlSongs = new java.util.HashMap<>();
+                for (MusicData.Song s : library.items) {
+                    String u = MusicData.smbUrl(s.src, library.smbMap);
+                    if (u != null) urlSongs.put(u, s);
+                }
+            }
+            for (int i = 0; i < n; i++) {
+                String f = com.termux.window.mpv.MpvBridge.getPropertyString("playlist/" + i + "/filename");
+                if (f == null) continue;
+                MusicData.Song lib = urlSongs == null ? null : urlSongs.get(f), r = new MusicData.Song();
+                r.id = i;
+                r.src = lib != null ? lib.src : f;
+                r.title = lib != null ? lib.title : f.substring(f.lastIndexOf('/') + 1);
+                r.artist = lib != null ? lib.artist : "";
+                r.fav = lib != null && lib.fav;
+                q.items.add(r);
+            }
+        } catch (RuntimeException e) {
+            android.util.Log.w("ComradeActivity", "phone queue: " + e);
+        }
+        return q;
+    }
+    private java.util.Map<String, MusicData.Song> urlSongs;
+
     private void showQueue() {
         if (tab != TAB_QUEUE || dragging) return;
         rows.clear();
-        if (queue != null) rows.addAll(queue.items);
+        if (here) phoneQueue = readPhoneQueue();
+        MusicData.Queue vq = viewQueue();
+        if (vq != null) rows.addAll(vq.items);
         adapter.notifyDataSetChanged();
-        long cur = queue == null ? -1 : queue.currentId;
+        list.removeCallbacks(phonePoll);
+        if (here) list.postDelayed(phonePoll, 2000);     // the phone's own player has no change feed: look again
+        long cur = vq == null ? -1 : vq.currentId;
         if (!scrolledOnce || cur != lastCurrent) {       // follow the playing song (one above it stays visible)
-            int i = queue == null ? -1 : queue.currentIndex();
+            int i = vq == null ? -1 : vq.currentIndex();
             if (i >= 0) {
                 ((LinearLayoutManager) list.getLayoutManager()).scrollToPositionWithOffset(Math.max(0, i - 1), 0);
                 scrolledOnce = true;
@@ -235,16 +355,27 @@ public class ComradeActivity extends Activity implements MusicLink.Listener {
         if (tab != TAB_LIBRARY) return;
         libRows.clear();
         String q = search.getText().toString().trim();
+        int[] n = new int[3];
+        boolean results = false;
         if (library != null) {
-            if (!q.isEmpty()) libRows.addAll(MusicData.filter(library.items, q));
-            else if (curAlbum != null) libRows.addAll(curAlbum.tracks);
+            if (curAlbum != null) libRows.addAll(curAlbum.tracks);
             else if (curArtist != null) libRows.addAll(curArtist.albums);
-            else libRows.addAll(artists);
+            else if (showHidden) { libRows.addAll(hiddenArtists); libRows.addAll(downSongs); }
+            else if (!q.isEmpty()) { libRows.addAll(MusicData.search(allArtists, library.items, q, n)); results = true; }
+            else if (favOnly) {                              // favourite artists, then the single thumbed-up songs
+                for (MusicData.Artist a : artists) if (a.fav) libRows.add(a);
+                for (MusicData.Song s : library.items) if (s.fav && !s.favArtist && !s.hidden && !s.ignored) libRows.add(s);
+            }
+            else {
+                libRows.addAll(artists);
+                if (!hiddenArtists.isEmpty() || !downSongs.isEmpty()) libRows.add(HIDDEN_ROW);
+            }
         }
-        String where = "comrade";
+        String where = showHidden ? "comrade / excluded" : favOnly ? "comrade / favourites" : q.isEmpty() ? "comrade" : "search \"" + q + "\"";
         if (curArtist != null) where += " / " + curArtist.title();
         if (curAlbum != null) where += " / " + curAlbum.title();
-        path.setText(q.isEmpty() ? where : "search: " + libRows.size() + " songs");
+        path.setText(results ? "search: " + n[0] + (n[0] == 1 ? " artist · " : " artists · ") + n[1]
+                + (n[1] == 1 ? " album · " : " albums · ") + n[2] + (n[2] == 1 ? " song" : " songs") : where);
         adapter.notifyDataSetChanged();
         if (toTop) list.scrollToPosition(0);
     }
@@ -263,33 +394,72 @@ public class ComradeActivity extends Activity implements MusicLink.Listener {
     }
 
     @Override public void onBackPressed() {
-        if (tab == TAB_LIBRARY && search.getText().length() > 0) { search.setText(""); return; }
-        if (tab == TAB_LIBRARY && (curAlbum != null || curArtist != null)) {
-            if (curAlbum != null) curAlbum = null; else curArtist = null;
+        if (tab == TAB_LIBRARY && (curAlbum != null || curArtist != null || showHidden)) {   // one level up
+            if (curAlbum != null) curAlbum = null; else if (curArtist != null) curArtist = null; else showHidden = false;
             showLibrary(false);
             android.os.Parcelable st = scrollStack.poll();
             if (st != null) list.getLayoutManager().onRestoreInstanceState(st);
             return;
         }
+        if (tab == TAB_LIBRARY && search.getText().length() > 0) { search.setText(""); return; }
         super.onBackPressed();
     }
 
     /** New library payload: regroup, keep the open artist / album (by name) and the scroll position. */
     private void regroup() {
-        artists = MusicData.browse(library.items);
+        allArtists = MusicData.browse(library.items, false);
+        artists = MusicData.ordered(allArtists, library.artistOrder);     // comrade's library.json decides the order
+        hiddenArtists = MusicData.browse(library.items, true);
+        downSongs = MusicData.thumbsDown(library.items);
+        if (hiddenArtists.isEmpty() && downSongs.isEmpty()) showHidden = false;
         albumOf.clear();
-        for (MusicData.Artist a : artists) for (MusicData.Album al : a.albums) for (MusicData.Song s : al.tracks) albumOf.put(s.src, al);
+        List<MusicData.Artist> all = new ArrayList<>(allArtists);
+        all.addAll(hiddenArtists);
+        for (MusicData.Artist a : all) for (MusicData.Album al : a.albums) for (MusicData.Song s : al.tracks) albumOf.put(s.src, al);
+        // an album opened straight from the search results has no open artist: find it through its own artist
+        String wantArtist = curArtist != null ? curArtist.name : curAlbum != null && curAlbum.artist != null ? curAlbum.artist.name : null;
+        boolean hadArtist = curArtist != null;
         MusicData.Artist na = null;
         MusicData.Album nal = null;
-        if (curArtist != null) for (MusicData.Artist a : artists) if (a.name.equalsIgnoreCase(curArtist.name)) { na = a; break; }
+        if (wantArtist != null) for (MusicData.Artist a : all) if (a.name.equalsIgnoreCase(wantArtist)) { na = a; break; }
         if (na != null && curAlbum != null) for (MusicData.Album al : na.albums) if (al.name.equalsIgnoreCase(curAlbum.name)) { nal = al; break; }
-        if (curArtist != null && na == null) scrollStack.clear();
-        curArtist = na;
+        if (wantArtist != null && na == null) scrollStack.clear();
+        curArtist = hadArtist ? na : null;
         curAlbum = na == null ? null : nal;
+    }
+
+    private boolean here;                       // library target: false = desktop queue, true = this phone (smb)
+    private boolean local;                      // opened from the local browser: everything plays on this phone
+    private static final int HERE_MAX = 400;    // songs per local list (an Intent carries it); the end-of-queue shuffle carries on
+
+    /** Play these desktop songs HERE, in this order, over comrade's Samba share (replaces the phone's queue). */
+    private void playHereList(List<MusicData.Song> songs, String what) {
+        java.util.ArrayList<String> urls = new java.util.ArrayList<>();
+        if (library != null) for (MusicData.Song s : songs) {
+            String u = MusicData.smbUrl(s.src, library.smbMap);
+            if (u != null) urls.add(u);
+            if (urls.size() >= HERE_MAX) break;
+        }
+        if (urls.isEmpty()) { toast("nothing playable here: " + what); return; }
+        String first = urls.remove(0);
+        startService(new Intent(this, PlayerService.class).setAction(PlayerService.ACTION_PLAY).putExtra("uri", first)
+                .putStringArrayListExtra("queue", urls));
+        toast("playing here: " + what + (urls.isEmpty() ? "" : " (" + (urls.size() + 1) + " songs)"));
+    }
+
+    /** A fresh shuffle HERE: favourites (thumbed songs + favourite artists) or every visible library song. */
+    private void shuffleHere(boolean favs) {
+        if (library == null) { toast("no library yet"); return; }
+        List<MusicData.Song> pool = new ArrayList<>();
+        for (MusicData.Song s : library.items)
+            if (!s.hidden && !s.ignored && (!favs || s.fav || s.favArtist)) pool.add(s);
+        java.util.Collections.shuffle(pool);
+        playHereList(pool, favs ? "shuffle of favourites" : "shuffle of all songs");
     }
 
     private void stack(List<MusicData.Song> songs, String what) {
         if (songs.isEmpty()) return;
+        if (here) { playHereList(songs, what); return; }
         link.send(MusicData.cmdStack(songs));
         toast("stacked on desktop: " + what + (songs.size() > 1 ? " (" + songs.size() + " songs)" : ""));
     }
@@ -304,6 +474,7 @@ public class ComradeActivity extends Activity implements MusicLink.Listener {
 
     @Override public void onLibrary(MusicData.Library l) {
         library = l;
+        urlSongs = null;
         regroup();
         if (tab == TAB_LIBRARY) showLibrary(false);
         else adapter.notifyDataSetChanged();           // fav stars in the queue follow the library
@@ -321,7 +492,26 @@ public class ComradeActivity extends Activity implements MusicLink.Listener {
         showNow();
     }
 
+    /** A command to the phone's own player (local face). */
+    private void mpv(String... cmd) {
+        if (PlayerService.get() != null) com.termux.window.mpv.MpvBridge.commandAsync(cmd);
+        list.postDelayed(phonePoll, 400);
+    }
+
     private void showNow() {
+        if (local) {
+            MusicData.Queue pq = phoneQueue;
+            int i = pq == null ? -1 : pq.currentIndex();
+            MusicData.Song s = i >= 0 ? pq.items.get(i) : null;
+            PlayerService ps = PlayerService.get();
+            boolean paused = ps == null || s == null || ps.isPaused();
+            String text = s == null ? "phone: nothing playing  (▶ = shuffle favourites)"
+                    : (paused ? "❚❚ " : "▶ ") + s.title + (s.artist == null || s.artist.isEmpty() ? "" : " — " + s.artist);
+            if (!text.contentEquals(now.getText())) now.setText(text);
+            playPause.setImageResource(paused ? R.drawable.ic_play : R.drawable.ic_pause);
+            playPause.setContentDescription(paused ? "Play" : "Pause");
+            return;
+        }
         String text;
         if (!state.equals("connected") && queue == null) text = "comrade: " + state;
         else if (queue == null || !queue.running) text = "comrade: nothing playing  (▶ = shuffle all)";
@@ -338,29 +528,113 @@ public class ComradeActivity extends Activity implements MusicLink.Listener {
 
     // ---------------------------------------------------------------- actions
     private void tapped(Object o, View anchor) {
+        if (o == HIDDEN_ROW) {
+            scrollStack.push(list.getLayoutManager().onSaveInstanceState());
+            showHidden = true;
+            showLibrary(true);
+            return;
+        }
         if (o instanceof MusicData.Artist) { openArtist((MusicData.Artist) o); return; }
         if (o instanceof MusicData.Album) { openAlbum((MusicData.Album) o); return; }
         MusicData.Song s = (MusicData.Song) o;
-        if (tab == TAB_QUEUE) { link.send(MusicData.cmdJump(s.id)); return; }
+        if (tab == TAB_QUEUE) {
+            if (here) { com.termux.window.mpv.MpvBridge.setPropertyAsync("playlist-pos", String.valueOf(s.id)); list.postDelayed(phonePoll, 400); }
+            else link.send(MusicData.cmdJump(s.id));
+            return;
+        }
         stack(MusicData.fromTrack(albumOf.get(s.src), s), s.title);
+    }
+
+    /** Artist row, held (0.26.0): stack / exclude (or bring back) / rename-merge. */
+    private void artistMenu(MusicData.Artist a, View anchor) {
+        boolean hidden = hiddenArtists.contains(a);
+        PopupMenu m = new PopupMenu(this, anchor, Gravity.END);
+        Menu mm = m.getMenu();
+        mm.add(0, 1, 0, local ? "▶ Play all" : "▶ Stack all on desktop");
+        if (!a.name.isEmpty()) {
+            mm.add(0, 4, 1, a.fav ? "★ Unfavourite artist" : "☆ Favourite artist");
+            mm.add(0, 2, 1, hidden ? "Include again" : "Exclude artist");
+            mm.add(0, 3, 2, "Rename / merge…");
+        }
+        m.setOnMenuItemClickListener(it -> {
+            switch (it.getItemId()) {
+                case 1: stack(a.allTracks(), a.title()); break;
+                case 2:
+                    link.send(MusicData.cmdArtistExclude(a.name, !hidden));
+                    toast(hidden ? "back in the library: " + a.name
+                            : "excluded: " + a.name + "  (bring back: last row of the artist list)");
+                    break;
+                case 3: renameArtist(a); break;
+                case 4:
+                    link.send(MusicData.cmdArtistFav(a.name, !a.fav));
+                    toast(a.fav ? "no longer a favourite artist: " + a.name : "favourite artist: " + a.name + "  (first in the list)");
+                    break;
+            }
+            return true;
+        });
+        m.show();
+    }
+
+    /** New shown name for an artist. An existing artist's name merges the two; empty = the automatic name again. */
+    private void renameArtist(MusicData.Artist a) {
+        EditText e = new EditText(this);
+        e.setText(a.name);
+        e.setSelection(a.name.length());
+        e.setSingleLine(true);
+        e.setHint("empty = automatic name");
+        int p = dp(20);
+        android.widget.FrameLayout box = new android.widget.FrameLayout(this);
+        box.setPadding(p, dp(8), p, 0);
+        box.addView(e);
+        new android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Rename / merge artist")
+                .setMessage("Type another artist's name to merge \"" + a.name + "\" into it.")
+                .setView(box)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("OK", (d, w) -> {
+                    String to = e.getText().toString().trim();
+                    if (to.equals(a.name)) return;
+                    link.send(MusicData.cmdArtistRename(a.name, to));
+                    toast(to.isEmpty() ? "automatic name for: " + a.name : a.name + " → " + to);
+                })
+                .show();
     }
 
     /** Library track, held: the old per-song menu. */
     private void songMenu(MusicData.Song s, View anchor) {
         PopupMenu m = new PopupMenu(this, anchor, Gravity.END);
         Menu mm = m.getMenu();
-        mm.add(0, 1, 0, "Desktop: play now");
-        mm.add(0, 2, 1, "Desktop: play next");
-        mm.add(0, 3, 2, "Desktop: add to end");
-        mm.add(0, 4, 3, "Play here (phone)");
+        if (local) {
+            mm.add(0, 4, 0, "Play now");
+            mm.add(0, 7, 1, "Add to the queue");
+        } else {
+            mm.add(0, 1, 0, "Desktop: play now");
+            mm.add(0, 2, 1, "Desktop: play next");
+            mm.add(0, 3, 2, "Desktop: add to end");
+            mm.add(0, 4, 3, "Play here (phone)");
+        }
         mm.add(0, 5, 4, isFav(s) ? "★ Unfavourite" : "☆ Favourite");
+        mm.add(0, 6, 5, s.ignored ? "Include again" : "Exclude song (thumbs down)");
         m.setOnMenuItemClickListener(it -> {
             switch (it.getItemId()) {
                 case 1: link.send(MusicData.cmdAdd(s.src, "now")); toast("desktop: " + s.title); break;
                 case 2: link.send(MusicData.cmdAdd(s.src, "next")); toast("next on desktop: " + s.title); break;
                 case 3: link.send(MusicData.cmdAdd(s.src, "end")); toast("queued on desktop: " + s.title); break;
                 case 4: playHere(s); break;
+                case 7: {
+                    String u = library == null ? null : MusicData.smbUrl(s.src, library.smbMap);
+                    PlayerService ps = PlayerService.get();
+                    if (u == null) toast("not on a comrade share");
+                    else if (ps == null || !ps.isLoaded()) playHere(s);
+                    else { ps.enqueue(u); toast("queued: " + s.title); }
+                    list.postDelayed(phonePoll, 400);
+                    break;
+                }
                 case 5: link.send(MusicData.cmdFav(s.src)); break;
+                case 6:
+                    link.send(MusicData.cmdIgnore(s.src));
+                    toast(s.ignored ? "back in the library: " + s.title : "excluded: " + s.title + "  (bring back: last row of the artist list)");
+                    break;
             }
             return true;
         });
@@ -390,7 +664,7 @@ public class ComradeActivity extends Activity implements MusicLink.Listener {
         private long dragId = -1;
 
         @Override public int getMovementFlags(RecyclerView rv, RecyclerView.ViewHolder vh) {
-            if (tab != TAB_QUEUE || queue == null || !queue.running) return 0;
+            if (tab != TAB_QUEUE || here || queue == null || !queue.running) return 0;
             return makeMovementFlags(ItemTouchHelper.UP | ItemTouchHelper.DOWN, ItemTouchHelper.START | ItemTouchHelper.END);
         }
 
@@ -496,6 +770,7 @@ public class ComradeActivity extends Activity implements MusicLink.Listener {
             setOnClickListener(v -> { if (item != null) tapped(item, this); });
             setOnLongClickListener(v -> {
                 if (tab == TAB_LIBRARY && item instanceof MusicData.Song) { songMenu((MusicData.Song) item, this); return true; }
+                if (tab == TAB_LIBRARY && item instanceof MusicData.Artist) { artistMenu((MusicData.Artist) item, this); return true; }
                 return false;                               // queue: ItemTouchHelper's long-press drag
             });
         }
@@ -505,15 +780,27 @@ public class ComradeActivity extends Activity implements MusicLink.Listener {
             boolean lib = tab == TAB_LIBRARY;
             icon.setVisibility(lib ? VISIBLE : GONE);
             star.setVisibility(lib ? GONE : VISIBLE);
-            play.setVisibility(lib && !(o instanceof MusicData.Song) ? VISIBLE : GONE);
+            play.setVisibility(lib && (o instanceof MusicData.Artist || o instanceof MusicData.Album) ? VISIBLE : GONE);
             fav.setVisibility(lib && o instanceof MusicData.Song ? VISIBLE : GONE);
             bar.setVisibility(lib ? GONE : VISIBLE);
             setAlpha(1f);
             title.setTextColor(TEXT);
             title.setTypeface(com.termux.window.skin.Skin.font(), Typeface.NORMAL);
+            if (o == HIDDEN_ROW) {
+                title.setText("Excluded");
+                title.setTextColor(DIM_RED);
+                int songs = 0;
+                for (MusicData.Artist a : hiddenArtists) songs += a.songs;
+                sub.setText(hiddenArtists.size() + (hiddenArtists.size() == 1 ? " artist (" : " artists (") + songs + " songs) · "
+                        + downSongs.size() + " thumbs-down songs · hold one to bring it back");
+                showCover("", R.drawable.ic_folder);
+                return;
+            }
+            boolean atResults = curArtist == null && curAlbum == null && !showHidden && search.getText().toString().trim().length() > 0;
             if (o instanceof MusicData.Artist) {
                 MusicData.Artist a = (MusicData.Artist) o;
-                title.setText(a.title());
+                title.setText(a.fav ? "★ " + a.title() : a.title());
+                if (a.fav) title.setTextColor(PlayerControls.TEAL);
                 int n = 0;
                 for (MusicData.Album al : a.albums) if (!al.singles()) n++;
                 sub.setText((n > 0 ? n + (n == 1 ? " album · " : " albums · ") : "") + a.songs + (a.songs == 1 ? " song" : " songs"));
@@ -523,13 +810,14 @@ public class ComradeActivity extends Activity implements MusicLink.Listener {
             if (o instanceof MusicData.Album) {
                 MusicData.Album al = (MusicData.Album) o;
                 title.setText(al.title());
-                sub.setText((al.year > 0 ? al.year + " · " : "") + al.tracks.size() + (al.tracks.size() == 1 ? " song" : " songs"));
+                sub.setText((atResults && al.artist != null ? al.artist.title() + " · " : "") + (al.year > 0 ? al.year + " · " : "")
+                        + al.tracks.size() + (al.tracks.size() == 1 ? " song" : " songs"));
                 showCover(al.cover, R.drawable.ic_folder);
                 return;
             }
             MusicData.Song s = (MusicData.Song) o;
             if (lib) {
-                boolean searching = search.getText().toString().trim().length() > 0;
+                boolean searching = atResults || (showHidden && curArtist == null && curAlbum == null);   // flat rows: name the artist
                 title.setText(!searching && curAlbum != null && !curAlbum.singles() && !s.trackNo.isEmpty()
                         ? s.trackNo + "  " + s.title : s.title);
                 String lb = s.lengthBpm();
@@ -543,9 +831,10 @@ public class ComradeActivity extends Activity implements MusicLink.Listener {
             }
             title.setText(s.title);
             sub.setText(s.subtitle());
-            boolean q = queue != null;
-            int cur = q ? queue.currentIndex() : -1;
-            boolean isCur = q && s.id == queue.currentId;
+            MusicData.Queue vq = viewQueue();
+            boolean q = vq != null;
+            int cur = q ? vq.currentIndex() : -1;
+            boolean isCur = q && s.id == vq.currentId;
             bar.setBackgroundColor(isCur ? RED : Color.TRANSPARENT);
             title.setTextColor(isCur ? PlayerControls.TEAL : TEXT);
             title.setTypeface(com.termux.window.skin.Skin.font(), isCur ? Typeface.BOLD : Typeface.NORMAL);
