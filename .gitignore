@@ -10,3 +10,4 @@ tests/pixel/fixtures/
 .superpowers/
 app/.cxx/
 tests/pixel/__pycache__/
+tests/pixel/logs/
