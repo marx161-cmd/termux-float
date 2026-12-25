@@ -199,4 +199,32 @@ public class MusicDataTest {
         assertEquals("Abc", shown.get(1).name);
         assertEquals(3, MusicData.ordered(all, null).size());
     }
+
+    // bridge 2026-12-25 (0.31.0): "ars" = every artist of a song; artist stars / excludes by name lists
+    static final String MULTI = "{\"rev\":9,\"fav_artists\":[\"Chris Webby\"],\"x_artists\":[\"Bushido\"],\"items\":["
+            + "{\"src\":\"/m/a.mp3\",\"t\":\"Baggage\",\"a\":\"Chris Webby feat. Ren\",\"al\":\"Last Wednesday\",\"ar\":\"Chris Webby\",\"ars\":[\"Chris Webby\",\"Ren\"],\"fa\":true},"
+            + "{\"src\":\"/m/b.mp3\",\"t\":\"Hi Ren\",\"a\":\"Ren\",\"al\":\"\",\"ar\":\"Ren\"},"
+            + "{\"src\":\"/m/c.mp3\",\"t\":\"Zusammen\",\"a\":\"Ren & Bushido\",\"al\":\"\",\"ar\":\"Ren\",\"ars\":[\"Ren\",\"Bushido\"],\"xa\":true}]}";
+
+    @Test public void songUnderEveryArtist() throws Exception {
+        MusicData.Library l = MusicData.parseLibrary(gz(MULTI));
+        assertEquals(java.util.Arrays.asList("Chris Webby", "Ren"), l.items.get(0).artists);
+        assertEquals(java.util.Collections.singletonList("Ren"), l.items.get(1).artists);   // no "ars" = just "ar"
+        List<MusicData.Artist> all = MusicData.browse(l.items, false, l.favArtists, l.exclArtists);
+        Map<String, MusicData.Artist> by = new LinkedHashMap<>();
+        for (MusicData.Artist a : all) by.put(a.name, a);
+        assertEquals(2, by.size());                       // the excluded artist's shared song is hidden for both
+        assertEquals(1, by.get("Chris Webby").songs);
+        assertEquals(2, by.get("Ren").songs);              // its own song + the one with Chris Webby
+        assertTrue(by.get("Chris Webby").fav);
+        assertFalse(by.get("Ren").fav);                    // a partner of a favourite artist is no favourite itself
+        assertEquals("Baggage", by.get("Ren").allTracks().get(0).title);
+        List<MusicData.Artist> hidden = MusicData.browse(l.items, true, l.favArtists, l.exclArtists);
+        assertEquals(1, hidden.size());                    // only the excluded artist, not its partner
+        assertEquals("Bushido", hidden.get(0).name);
+        int[] n = new int[3];
+        List<Object> r = MusicData.search(all, l.items, "ren", n);
+        assertEquals(1, n[0]);                             // the artist Ren
+        assertTrue(r.get(0) instanceof MusicData.Artist);
+    }
 }

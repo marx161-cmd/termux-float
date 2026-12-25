@@ -407,15 +407,18 @@ public class ComradeActivity extends Activity implements MusicLink.Listener {
 
     /** New library payload: regroup, keep the open artist / album (by name) and the scroll position. */
     private void regroup() {
-        allArtists = MusicData.browse(library.items, false);
+        // 0.31.0: a song is listed under every one of its artists; artist stars / excludes come from the library's lists
+        allArtists = MusicData.browse(library.items, false, library.favArtists, library.exclArtists);
         artists = MusicData.ordered(allArtists, library.artistOrder);     // comrade's library.json decides the order
-        hiddenArtists = MusicData.browse(library.items, true);
+        hiddenArtists = MusicData.browse(library.items, true, library.favArtists, library.exclArtists);
         downSongs = MusicData.thumbsDown(library.items);
         if (hiddenArtists.isEmpty() && downSongs.isEmpty()) showHidden = false;
         albumOf.clear();
         List<MusicData.Artist> all = new ArrayList<>(allArtists);
         all.addAll(hiddenArtists);
-        for (MusicData.Artist a : all) for (MusicData.Album al : a.albums) for (MusicData.Song s : al.tracks) albumOf.put(s.src, al);
+        // a song is in one album per artist now: a tap from search / favourites goes on with its PRIMARY artist's album
+        for (MusicData.Artist a : all) for (MusicData.Album al : a.albums) for (MusicData.Song s : al.tracks)
+            if (a.name.equalsIgnoreCase(s.albumArtist) || !albumOf.containsKey(s.src)) albumOf.put(s.src, al);
         // an album opened straight from the search results has no open artist: find it through its own artist
         String wantArtist = curArtist != null ? curArtist.name : curAlbum != null && curAlbum.artist != null ? curAlbum.artist.name : null;
         boolean hadArtist = curArtist != null;
@@ -542,7 +545,8 @@ public class ComradeActivity extends Activity implements MusicLink.Listener {
             else link.send(MusicData.cmdJump(s.id));
             return;
         }
-        stack(MusicData.fromTrack(albumOf.get(s.src), s), s.title);
+        MusicData.Album al = curAlbum != null && curAlbum.tracks.contains(s) ? curAlbum : albumOf.get(s.src);
+        stack(MusicData.fromTrack(al, s), s.title);    // the open album (this artist's view of it) first
     }
 
     /** Artist row, held (0.26.0): stack / exclude (or bring back) / rename-merge. */
@@ -615,6 +619,7 @@ public class ComradeActivity extends Activity implements MusicLink.Listener {
         }
         mm.add(0, 5, 4, isFav(s) ? "★ Unfavourite" : "☆ Favourite");
         mm.add(0, 6, 5, s.ignored ? "Include again" : "Exclude song (thumbs down)");
+        if (s.id < 0 && s.artist != null && !s.artist.isEmpty()) mm.add(0, 8, 6, "Artists of this song…");
         m.setOnMenuItemClickListener(it -> {
             switch (it.getItemId()) {
                 case 1: link.send(MusicData.cmdAdd(s.src, "now")); toast("desktop: " + s.title); break;
@@ -631,6 +636,7 @@ public class ComradeActivity extends Activity implements MusicLink.Listener {
                     break;
                 }
                 case 5: link.send(MusicData.cmdFav(s.src)); break;
+                case 8: songArtists(s); break;
                 case 6:
                     link.send(MusicData.cmdIgnore(s.src));
                     toast(s.ignored ? "back in the library: " + s.title : "excluded: " + s.title + "  (bring back: last row of the artist list)");
@@ -639,6 +645,40 @@ public class ComradeActivity extends Activity implements MusicLink.Listener {
             return true;
         });
         m.show();
+    }
+
+    /**
+     * Fix how a song's credit is split into artists (0.31.0; comrade's artist_alias.tsv via artist_rename on the whole
+     * credit): "A | B" = exactly these artists; the credit as written (no "|") = one artist; empty = automatic again.
+     * Applies to every song with the same credit.
+     */
+    private void songArtists(MusicData.Song s) {
+        String now = android.text.TextUtils.join(" | ", s.artists);
+        EditText e = new EditText(this);
+        e.setText(now);
+        e.setSelection(now.length());
+        e.setSingleLine(true);
+        e.setHint("empty = automatic split");
+        int p = dp(20);
+        android.widget.FrameLayout box = new android.widget.FrameLayout(this);
+        box.setPadding(p, dp(8), p, 0);
+        box.addView(e);
+        new android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Artists of this song")
+                .setMessage("Credit: \"" + s.artist + "\"\nSeparate artists with  |  . Type the credit as it is (no |) to keep it as ONE artist. Applies to every song with this credit.")
+                .setView(box)
+                .setNegativeButton("Cancel", null)
+                .setNeutralButton("Keep whole", (d, w) -> {
+                    link.send(MusicData.cmdArtistRename(s.artist, s.artist));
+                    toast("one artist: " + s.artist);
+                })
+                .setPositiveButton("OK", (d, w) -> {
+                    String to = e.getText().toString().trim();
+                    if (to.equals(now)) return;
+                    link.send(MusicData.cmdArtistRename(s.artist, to));
+                    toast(to.isEmpty() ? "automatic split for: " + s.artist : s.artist + " → " + to);
+                })
+                .show();
     }
 
     /** Local playback of the desktop file over comrade's Samba share (ffmpeg rev 4 smb://). */

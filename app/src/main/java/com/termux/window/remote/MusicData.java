@@ -38,8 +38,11 @@ public final class MusicData {
         public boolean fav, ignored;
         /** Library only (bridge 2026-11-25): this song's artist is excluded (hidden from browse / search / shuffle). */
         public boolean hidden;
-        /** Library only (bridge 2026-11-26): this song's artist is a favourite artist. */
+        /** Library only (bridge 2026-11-26): this song's artist is a favourite artist (2026-12-25: ANY of its artists). */
         public boolean favArtist;
+        /** Library only (bridge 2026-12-25, 0.31.0): EVERY artist of the song, primary first ("ars"; an older bridge
+         *  sends only "ar" = the primary). The browser lists the song under each of them. */
+        public List<String> artists = new ArrayList<>();
         String hay;                                   // lowercase search text
 
         public String subtitle() {
@@ -82,6 +85,9 @@ public final class MusicData {
         public final List<Song> items = new ArrayList<>();
         /** Bridge 2026-11-25: artist names in display order (comrade's library.json decides); null = not sent. */
         public List<String> artistOrder;
+        /** Bridge 2026-12-25: names (lowercase) of the favourite / excluded ARTISTS; null = an older bridge (then a
+         *  song's own "fa" / "xa" flag decides, as before). */
+        public java.util.Set<String> favArtists, exclArtists;
     }
 
     /** gzip (as published) or plain JSON bytes -> text. */
@@ -112,6 +118,9 @@ public final class MusicData {
         s.hidden = o.optBoolean("xa", false);
         s.favArtist = o.optBoolean("fa", false);
         s.albumArtist = o.optString("ar", "");
+        JSONArray ars = o.optJSONArray("ars");
+        if (ars != null && ars.length() > 0) for (int i = 0; i < ars.length(); i++) s.artists.add(ars.optString(i, ""));
+        else s.artists.add(s.albumArtist);
         s.year = o.optInt("y", 0);
         s.trackNo = o.optString("n", "");
         s.cover = o.optString("c", "");
@@ -153,7 +162,16 @@ public final class MusicData {
         if (a != null) for (int i = 0; i < a.length(); i++) l.items.add(song(a.getJSONObject(i)));
         JSONArray o = j.optJSONArray("artist_order");
         if (o != null) { l.artistOrder = new ArrayList<>(); for (int i = 0; i < o.length(); i++) l.artistOrder.add(o.getString(i)); }
+        l.favArtists = names(j.optJSONArray("fav_artists"));
+        l.exclArtists = names(j.optJSONArray("x_artists"));
         return l;
+    }
+
+    private static java.util.Set<String> names(JSONArray a) {
+        if (a == null) return null;
+        java.util.Set<String> out = new java.util.HashSet<>();
+        for (int i = 0; i < a.length(); i++) out.add(a.optString(i, "").toLowerCase(Locale.ROOT));
+        return out;
     }
 
     // ---- Artist -> Album -> Track browser (2026-11-22, like the phone's own Music browser) ----
@@ -193,22 +211,34 @@ public final class MusicData {
      */
     public static List<Artist> browse(List<Song> items) { return browse(items, false); }
 
-    /** The same grouping over only the songs of excluded artists (hidden = true) or only the others (false). */
-    public static List<Artist> browse(List<Song> items, boolean hidden) {
+    public static List<Artist> browse(List<Song> items, boolean hidden) { return browse(items, hidden, null, null); }
+
+    /**
+     * The same grouping over only the songs of excluded artists (hidden = true) or only the others (false). A song is
+     * listed under EVERY artist it has (0.31.0, {@link Song#artists}). {@code favs} / {@code excl}: the library's
+     * favourite / excluded artist names (lowercase); null = an older bridge (song flags decide). With {@code excl},
+     * the hidden view lists only the excluded artists themselves (not their partners on a shared song).
+     */
+    public static List<Artist> browse(List<Song> items, boolean hidden, java.util.Set<String> favs, java.util.Set<String> excl) {
         Map<String, Artist> artists = new LinkedHashMap<>();
         Map<String, Map<String, Album>> albums = new LinkedHashMap<>();
         for (Song s : items) {
             if (hidden ? !s.hidden : (s.hidden || s.ignored)) continue;   // main view: no excluded artist, no thumbs-down song
-            String ak = s.albumArtist.toLowerCase(Locale.ROOT);
-            Artist a = artists.get(ak);
-            if (a == null) { a = new Artist(); a.name = s.albumArtist; artists.put(ak, a); albums.put(ak, new LinkedHashMap<>()); }
-            a.songs++;
-            if (s.favArtist) a.fav = true;
-            String alk = s.album == null ? "" : s.album.toLowerCase(Locale.ROOT);
-            Album al = albums.get(ak).get(alk);
-            if (al == null) { al = new Album(); al.name = s.album == null ? "" : s.album; albums.get(ak).put(alk, al); }
-            al.tracks.add(s);
-            if (s.year > 0 && (al.year == 0 || s.year < al.year)) al.year = s.year;
+            List<String> names = s.artists.isEmpty() ? java.util.Collections.singletonList(s.albumArtist) : s.artists;
+            java.util.Set<String> seen = new java.util.HashSet<>();
+            for (String name : names) {
+                String ak = name.toLowerCase(Locale.ROOT);
+                if (!seen.add(ak) || hidden && excl != null && !excl.contains(ak)) continue;
+                Artist a = artists.get(ak);
+                if (a == null) { a = new Artist(); a.name = name; artists.put(ak, a); albums.put(ak, new LinkedHashMap<>()); }
+                a.songs++;
+                if (favs != null ? favs.contains(ak) : s.favArtist) a.fav = true;
+                String alk = s.album == null ? "" : s.album.toLowerCase(Locale.ROOT);
+                Album al = albums.get(ak).get(alk);
+                if (al == null) { al = new Album(); al.name = s.album == null ? "" : s.album; albums.get(ak).put(alk, al); }
+                al.tracks.add(s);
+                if (s.year > 0 && (al.year == 0 || s.year < al.year)) al.year = s.year;
+            }
         }
         List<Artist> out = new ArrayList<>(artists.values());
         for (Artist a : out) {

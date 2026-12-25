@@ -565,3 +565,38 @@ hit play on a single song, but not on a whole album anymore".
   follows it (`MusicData.ordered`) and no longer decides the order; a name left out is not listed but still found by
   search. Edit the file -> republished within a minute, no app rebuild. Measured: 2,957 artists listed, the 969 with
   more than one song first, "Unknown" last. Installed 0.26.2 / 1014; on-screen look not verified.
+
+## 2026-12-25 — 0.31.0: one track, several artists (owner's go 17:10; built, tests pass, NOT installed, not seen on screen)
+
+User: "We have an ultra bad split through artists. Can we have it so for example 'Ren & Chris Webby - Track X' shows up
+as Ren and as Chris Webby?" Decided with him: (1) a track belongs to EVERY artist of its credit, listed under each, and
+favouriting / excluding an artist covers every track it is on; (2) combined credits stop being artists of their own;
+(3) band names are not torn apart: split only into parts that exist as artists on their own in the library; wrong calls
+fixed by hand (alias); (4) favourited / excluded combined credits carry over onto their artists.
+
+- Bridge (`~/bin/music-queue-bridge`, backup `.bak-20261225-multiartist`; rule in its "one track, several artists"
+  block): strong markers (feat. / ft. / featuring / mit, "(feat. ...)", "(mit ...)", "(with ...)") always split; weak
+  separators (& x + / ; , vs und and with, brackets) only between known parts. List separators (", " ";" " / " and the
+  closing "&" of "A, B & C") may split off an unknown part next to a known one; a list of single words with no known
+  part stays whole ("Earth, Wind & Fire"); "Tyler, the Creator" and "..., Jr" stay. Names that split off elsewhere count
+  as known (3 rounds); a combined credit that is itself split never counts as known. Album artist first, then the track
+  credit; "VA" / "Soundtrack" album artists are listed but never the primary; an album track's unsplit combined credit
+  that is no artist anywhere else is dropped (the album artist has the song).
+- Payload: items keep `ar` = primary (old Floats still work) + new `ars` (all artists, only when 2+); `fa` = any artist
+  favourite (none excluded), `xa` = any artist excluded; library-level `fav_artists` / `x_artists` = shown names.
+  `artist_order` counts a song for every artist. Thumb-up's 2nd step favourites the PRIMARY artist.
+- Alias (`artist_alias.tsv`, op `artist_rename` with the song's whole credit as `name`): `A | B` = exactly these artists;
+  no `|` (also the credit itself) = keep whole as one artist; empty = automatic. The entry is now kept when `to` == `name`.
+- Float: `Song.artists` (from `ars`, else `[ar]`); `browse(items, hidden, favs, excl)` lists a song under each artist;
+  artist stars from `fav_artists`, the Excluded view lists only the excluded artists themselves; counts / search /
+  ▶ artist / favourite / exclude follow the membership. A track tap inside an artist's album goes on with THAT album; from
+  search it goes on with the primary artist's album. Track hold menu: "Artists of this song…" (edit `A | B`, "Keep whole").
+- Measured (real library, 21,389 songs): browse artists 3,592 -> 4,608 (phone list 4,527; 911 new one-song names =
+  guests, sorted last); 2,502 songs under 2+ artists; favourites 458 entries -> 453 (52 combined credits replaced by their
+  artists, 47 new keys); excluded: nothing to carry over; fav_artist_srcs 11,317 -> 11,540, excluded_artist_srcs 456 -> 485.
+  Review list for him: `~/drop/artist-split-20261225.txt` (40 most frequent split + 40 not split, 4 suggested aliases).
+- Verified: dry run on the real library; bridge restarted, retained `library` carries `ars` / `fav_artists` /
+  `x_artists` ("Chris Webby feat. Ren" -> [Chris Webby, Ren]; "Ren & Chris Webby" etc. not in artist_order); live alias
+  round trip through MQTT ("Pete & Bas" -> "Pete | Bas" -> reset); MusicDataTest 13/13 (new `songUnderEveryArtist`).
+- Install (main session): `blazer-sysapp-update install com.termux.window app/build/outputs/apk/release/termux-float-app_v0.31.0+release.apk`,
+  then `su -c 'am startservice --user 0 -n com.termux.window/.remote.RemoteService -a com.termux.window.action.REMOTE_ENSURE'`.
