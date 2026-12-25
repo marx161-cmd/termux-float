@@ -629,3 +629,42 @@ APP side, and the YT tab of the 2026-11-15 source tabs.
   `app/build/outputs/apk/release/termux-float-app_v0.32.0+release.apk` (versionCode 1021).
 - Install (main session): `blazer-sysapp-update install com.termux.window app/build/outputs/apk/release/termux-float-app_v0.32.0+release.apk`,
   then `su -c 'am startservice --user 0 -n com.termux.window/.remote.RemoteService -a com.termux.window.action.REMOTE_ENSURE'`.
+
+## 2026-12-25 — 0.33.0: the YouTube Music button is a TAB again = a small remote for Levyra (owner's go 18:40; built, tests pass, NOT installed, not seen on screen)
+
+User: "What I'm talking about is not the full mpv player, it's just this little tiny overlay. The tab with the play
+button on, that's the YouTube tab. We should kick that and have that button open just the play / pause and loudness
+thing from Levyra, and when we hit the make-big button it should just open the app." Supersedes the shelf part of the
+0.32.0 entry (third button = launcher); everything else of 0.32.0 stands.
+- Shelf: the third button (ring + play) is a source tab again (Local / AMD / Levyra). Its page: now-playing line
+  ("title · artist", like the AMD tab; "Nothing playing" without a session or song), prev / play-pause / next, seek bar
+  + time only when the session reports a position + duration and allows seeking, the volume slider, Levyra's cover in
+  the hologram. Loop / shuffle / PiP / close are hidden on this page (they are Float's mpv's). No browsing, library or
+  search. "Make big" (open-in-full) on this tab = Levyra's normal launch intent; not installed = toast "Levyra is not
+  installed". On Local / AMD it does what it did.
+- Finding Levyra: new `player/LevyraRemote`. While the shelf is out it lists the active sessions
+  (`MediaSessionManager.getActiveSessions(null)` + `addOnActiveSessionsChangedListener`) and takes the one of package
+  `com.luc4n3x.levyra` (playing first, then paused / buffering, then any; `pickIndex`, unit-tested), with a
+  MediaController.Callback for state / metadata / volume. Allowed with no new permission: MediaSessionService lets
+  SYSTEM_UID through without MEDIA_CONTENT_CONTROL (Float is UID 1000; BeatSource already makes the same call).
+  Nothing is declared in the manifest, no privapp allow-list entry, no appop.
+- Levyra side (read from its source, media3 1.11.1): its MediaLibrarySession accepts every controller with the default
+  player commands; legacy (framework) controllers get play / pause / skip / seek through the platform session.
+  No session (service not running): play binds its MediaBrowserService (`PlaybackService`, looked up by intent), sends
+  play on the new session = Levyra's `onPlaybackResumption` restores its last queue + position. The bind is held
+  until it plays (+5 s, so its foreground service is up) or 15 s.
+- Loudness: Levyra's SESSION volume = the system media volume (STREAM_MUSIC) while it plays on the phone, the cast
+  device's volume while it casts (session PLAYBACK_TYPE_REMOTE). Not Levyra's own player volume: Levyra moves that
+  itself (crossfade, loudness baseline, gentle-wake fades) and media3 is not in Float. This differs from the Local tab
+  (mpv's own volume, the global one stays on the keys): on this tab the slider IS the media volume, so it also changes
+  how loud Float's mpv is. Without a Levyra session the slider still works (media volume).
+- Two players: Float holds no audio focus. Play on the Levyra tab pauses Float's mpv first when it plays, so this
+  button never starts both. Starting mpv (Local tab / browser) does NOT pause Levyra (unchanged). Slide-out picks the
+  tab: mpv playing -> Local; else Levyra playing -> Levyra; else comrade playing -> AMD; else the last tab.
+- Float never takes or creates Levyra's session; its own LocalSession, the comrade card and MediaKeys are untouched.
+- Unit tests: LevyraRemoteTest 6 (new), MediaKeysTest 7, MusicDataTest 13, RelayStatusTest 8 - all pass. APK
+  `app/build/outputs/apk/release/termux-float-app_v0.33.0+release.apk` (versionCode 1022).
+- NOT verified (needs the phone): that the session list really contains Levyra's session for Float, waking Levyra from
+  a stopped service (its foreground-service start while bound by Float), seek / cast volume, the page on screen.
+- Install (main session): `blazer-sysapp-update install com.termux.window app/build/outputs/apk/release/termux-float-app_v0.33.0+release.apk`,
+  then `su -c 'am startservice --user 0 -n com.termux.window/.remote.RemoteService -a com.termux.window.action.REMOTE_ENSURE'`.

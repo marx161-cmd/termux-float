@@ -36,6 +36,9 @@ import com.termux.window.skin.CutPanel;
  * plays), the shelf shows comrade's song (RemoteService's card status) and its buttons/seek/volume drive comrade
  * through cybersyn-relay. Volume = the playing APP's own volume (phone mpv / the comrade player), never Android's
  * global media volume (that stays on the hardware keys).
+ * LEVYRA tab (2026-12-25, 0.33.0): a small remote for the Levyra app's session (LevyraRemote); its volume slider is
+ * the session's playback volume = the system media volume (the cast volume while Levyra casts); "make big" there =
+ * open the Levyra app.
  */
 final class PlayerControls {
     static final int TEAL = 0xFF66FFE8;
@@ -64,11 +67,13 @@ final class PlayerControls {
     private boolean desk;                            // showing comrade's playback (see class doc)
     // SOURCE TABS (2026-11-15, user): Local / AMD switch what the shelf shows + drives; the extra full button opens
     // the selected one full screen (Browse / Comrade). AMD = comrade's song + the DESK VOLUME knob.
-    // The third button (YouTube Music) is no tab since 2026-12-25: it opens the Levyra app (scope.md).
-    private static final int T_LOCAL = 0, T_AMD = 1;
-    private static final String LEVYRA = "com.luc4n3x.levyra";
+    // The third button (ring + play) = the LEVYRA tab (2026-12-25, 0.33.0): a remote for Levyra's playback (scope.md).
+    private static final int T_LOCAL = 0, T_AMD = 1, T_LEVYRA = 2;
     private int sel = T_LOCAL;
-    private final ImageButton[] srcTabs = new ImageButton[2];
+    private final ImageButton[] srcTabs = new ImageButton[3];
+    private final LevyraRemote levyra;
+    private boolean lev;                             // showing Levyra's playback
+    private final ImageButton close;
     // album cover as a teal hologram behind the shelf (user 2026-11-14)
     private final com.termux.window.skin.HoloCover holo;
     private String coverKey;
@@ -120,14 +125,17 @@ final class PlayerControls {
         row.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout tr = new LinearLayout(c);                     // transport row
         tr.setGravity(Gravity.CENTER_VERTICAL);
+        levyra = new LevyraRemote(c, () -> { if (lev) update(); });
         ImageButton prev = button(c, R.drawable.ic_skip_previous, "Previous", 44, v -> {
-            if (desk) deskCmd("mpris.prev");
+            if (lev) { levyra.prev(); h.postDelayed(PlayerControls.this::update, 300); }
+            else if (desk) deskCmd("mpris.prev");
             else { PlayerService ps = PlayerService.get(); if (ps != null) ps.prev(); }
             poke();
         });
         prev.setId(R.id.ctl_back10);
         ImageButton next = button(c, R.drawable.ic_skip_next, "Next", 44, v -> {
-            if (desk) deskCmd("mpris.next");
+            if (lev) { levyra.next(); h.postDelayed(PlayerControls.this::update, 300); }
+            else if (desk) deskCmd("mpris.next");
             else { PlayerService ps = PlayerService.get(); if (ps != null) ps.next(); }
             poke();
         });
@@ -144,7 +152,8 @@ final class PlayerControls {
         });
         playPause = button(c, R.drawable.ic_pause, "Pause", 44, v -> {
             com.termux.window.remote.RelayStatus.Snapshot cs = com.termux.window.remote.RemoteService.comradeNow();
-            if (desk && cs != null) deskCmd(cs.playing ? "mpris.pause" : "mpris.play");
+            if (lev) levyraPlayPause(v.getContext());
+            else if (desk && cs != null) deskCmd(cs.playing ? "mpris.pause" : "mpris.play");
             else { PlayerService ps = PlayerService.get(); if (ps != null) ps.togglePause(); }
             h.postDelayed(PlayerControls.this::update, 150);
             poke();
@@ -162,12 +171,13 @@ final class PlayerControls {
         ImageButton comrade = button(c, R.drawable.ic_comrade, "Comrade (AMD)", 44, v -> selectTab(T_AMD));
         comrade.setId(R.id.ctl_comrade);
         row.addView(comrade);
-        // YouTube Music = the Levyra app (owner 2026-12-25: Float's own YT Music mode removed)
-        ImageButton ytm = button(c, R.drawable.ic_ytm, "YouTube Music (Levyra)", 44, v -> openLevyra(v.getContext()));
+        // YouTube Music = the Levyra tab (owner 2026-12-25): remote here, "make big" opens the app
+        ImageButton ytm = button(c, R.drawable.ic_ytm, "YouTube Music (Levyra)", 44, v -> selectTab(T_LEVYRA));
         row.addView(ytm);
-        srcTabs[T_LOCAL] = browse; srcTabs[T_AMD] = comrade;
+        srcTabs[T_LOCAL] = browse; srcTabs[T_AMD] = comrade; srcTabs[T_LEVYRA] = ytm;
         // the selected tab, full screen
         ImageButton full = button(c, R.drawable.ic_open_in_full, "Open full screen", 44, v -> {
+            if (sel == T_LEVYRA) { openLevyra(v.getContext()); return; }
             setShown(false);
             Class<?> a = sel == T_AMD ? ComradeActivity.class : BrowseActivity.class;
             v.getContext().startActivity(new android.content.Intent(v.getContext(), a)
@@ -188,7 +198,7 @@ final class PlayerControls {
         row.addView(new View(c), new LinearLayout.LayoutParams(0, 1, 1));
         // in the player: close the screen (audio continues, as before); elsewhere: stop playback (the tab stays)
         // video up: close the video (audio continues, as before); otherwise: stop playback (the tab stays)
-        ImageButton close = button(c, R.drawable.ic_close, "Close", 44, v -> {
+        close = button(c, R.drawable.ic_close, "Close", 44, v -> {
             PlayerService ps = PlayerService.get();
             if (ps != null && ps.videoUp()) ps.stashVideo();
             else if (ps != null) service(v.getContext(), PlayerService.ACTION_STOP);
@@ -210,7 +220,8 @@ final class PlayerControls {
             @Override public void onStartTrackingTouch(SeekBar s) { dragging = true; h.removeCallbacks(hide); }
             @Override public void onStopTrackingTouch(SeekBar s) {
                 dragging = false;
-                if (desk) deskCmd("mpris.position:" + Math.round(s.getProgress() / 1000.0 * dur()));
+                if (lev) { levyra.seekTo(Math.round(s.getProgress() / 1000.0 * dur() * 1000)); h.postDelayed(PlayerControls.this::update, 300); }
+                else if (desk) deskCmd("mpris.position:" + Math.round(s.getProgress() / 1000.0 * dur()));
                 else { PlayerService ps = PlayerService.get(); if (ps != null) ps.seekAbsolute(s.getProgress() / 1000.0 * dur()); }
                 poke();
             }
@@ -238,7 +249,8 @@ final class PlayerControls {
         volume.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar s, int p, boolean user) {
                 if (!user) return;
-                if (desk) sendDeskVolume(false);
+                if (lev) { levyra.setVolume(p); volHoldUntil = android.os.SystemClock.elapsedRealtime() + 2000; }
+                else if (desk) sendDeskVolume(false);
                 else { PlayerService ps = PlayerService.get(); if (ps != null) ps.setVolume(p); }
             }
             @Override public void onStartTrackingTouch(SeekBar s) { dragging = true; h.removeCallbacks(hide); }
@@ -314,19 +326,30 @@ final class PlayerControls {
         com.termux.window.remote.RemoteService.deskVolumeSet(volume.getProgress());
     }
 
-    /** YouTube Music button: launch Levyra (its normal launcher intent); a toast when it is not installed. */
+    /** "Make big" on the Levyra tab: launch Levyra (its normal launcher intent); a toast when it is not installed. */
     private void openLevyra(Context c) {
-        android.content.Intent i = c.getPackageManager().getLaunchIntentForPackage(LEVYRA);
-        if (i == null) { android.widget.Toast.makeText(c, "Levyra is not installed", android.widget.Toast.LENGTH_SHORT).show(); return; }
+        if (!LevyraRemote.installed(c)) { levyraMissing(c); return; }
         setShown(false);
-        try {
-            c.startActivity(i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
-        } catch (RuntimeException e) {
-            android.widget.Toast.makeText(c, "Levyra did not start", android.widget.Toast.LENGTH_SHORT).show();
-        }
+        LevyraRemote.launch(c);
     }
 
-    /** Pick the shelf's source tab (Local / AMD). */
+    private static void levyraMissing(Context c) {
+        android.widget.Toast.makeText(c, "Levyra is not installed", android.widget.Toast.LENGTH_SHORT).show();
+    }
+
+    /** Levyra tab play / pause. Two players (scope 2026-12-25): STARTING Levyra from here pauses Float's own mpv if it
+     *  plays, so the two never play over each other from this button. Nothing else is touched (Float takes no focus). */
+    private void levyraPlayPause(Context c) {
+        if (!LevyraRemote.installed(c)) { levyraMissing(c); return; }
+        if (!levyra.playing()) {
+            PlayerService ps = PlayerService.get();
+            if (ps != null && ps.hasFile() && !ps.isPaused()) ps.togglePause();
+        }
+        levyra.playPause();
+        h.postDelayed(this::update, 400);
+    }
+
+    /** Pick the shelf's source tab (Local / AMD / Levyra). */
     private void selectTab(int t) {
         if (t == sel) { poke(); return; }
         sel = t;
@@ -339,12 +362,15 @@ final class PlayerControls {
         for (int i = 0; i < srcTabs.length; i++) if (srcTabs[i] != null) srcTabs[i].setAlpha(i == sel ? 1f : 0.4f);
     }
 
-    /** On slide-out: show what plays -- the phone if it plays, else comrade if it plays, else the last tab. */
+    /** On slide-out: show what plays -- Float's mpv if it plays, else Levyra if it plays, else comrade if it plays,
+     *  else the last tab. */
     private void autoTab() {
         PlayerService ps = PlayerService.get();
         boolean phone = ps != null && ps.hasFile() && !ps.isPaused();
+        boolean lp = levyra.playing();
         com.termux.window.remote.RelayStatus.Snapshot cs = com.termux.window.remote.RemoteService.comradeNow();
-        if (phone && sel == T_AMD) sel = T_LOCAL;
+        if (phone && (sel == T_AMD || (sel == T_LEVYRA && !lp))) sel = T_LOCAL;
+        else if (!phone && lp) sel = T_LEVYRA;
         else if (!phone && cs != null && cs.playing) sel = T_AMD;
         showTabs();
     }
@@ -464,7 +490,7 @@ final class PlayerControls {
         h.removeCallbacks(hide);
         if (s == shown) return;
         shown = s;
-        if (s) { autoTab(); start(); update(); } else stop();
+        if (s) { levyra.start(); autoTab(); start(); update(); } else { stop(); levyra.stop(); }
         tab.setText("‹");
         tab.animate().alpha(s ? 1f : 0f).setDuration(SLIDE_MS).start();
         float w = shelf.getLayoutParams().width;
@@ -492,6 +518,7 @@ final class PlayerControls {
     }
 
     private double dur() {
+        if (lev) return levyra.durationMs() / 1000.0;
         if (desk) {
             com.termux.window.remote.RelayStatus.Snapshot cs = com.termux.window.remote.RemoteService.comradeNow();
             return cs == null ? 0 : cs.lengthMs / 1000.0;
@@ -505,14 +532,16 @@ final class PlayerControls {
         com.termux.window.remote.RelayStatus.Snapshot cs = com.termux.window.remote.RemoteService.comradeNow();
         // desktop = the AMD tab (2026-11-15; before: auto when the phone had nothing / was paused while comrade played --
         // that choice is now autoTab() on slide-out)
-        boolean dk = sel == T_AMD;
-        if (dk != desk) {
-            desk = dk;
-            int sideBtns = dk ? View.GONE : View.VISIBLE;       // loop/shuffle are the phone player's
+        boolean dk = sel == T_AMD, lv = sel == T_LEVYRA;
+        if (dk != desk || lv != lev) {
+            desk = dk; lev = lv;
+            int sideBtns = dk || lv ? View.GONE : View.VISIBLE;       // loop/shuffle are the phone player's
             loop.setVisibility(sideBtns); shuffle.setVisibility(sideBtns);
+            close.setVisibility(lv ? View.GONE : View.VISIBLE);       // close = Float's mpv: not on the Levyra page
             volHoldUntil = 0; lastPaused = null;
         }
         updateCover(ps);
+        if (lev) { updateLevyra(); return; }
         if (desk) { updateDesk(cs); return; }
         if (!dragging && has) {
             int vol = ps.volume();
@@ -552,6 +581,12 @@ final class PlayerControls {
     /** The cover for what the shelf shows: comrade = the card's art; phone = embedded art, else the folder's
      *  .cover.jpg. Loaded off the UI thread once per file; videos/streams normally have none. */
     private void updateCover(PlayerService ps) {
+        if (lev) {
+            android.graphics.Bitmap a = levyra.art();
+            coverKey = "levyra";
+            holo.setBitmap(a);
+            return;
+        }
         if (desk) {
             android.graphics.Bitmap a = com.termux.window.remote.RemoteService.comradeArt();
             coverKey = "comrade";
@@ -618,6 +653,39 @@ final class PlayerControls {
             int pr = d > 0 ? (int) Math.round(p / d * 1000) : 0;
             if (pr != seek.getProgress()) seek.setProgress(pr);
             showTime(p);
+        }
+        if (keepOut()) h.removeCallbacks(hide);
+        else if (shown && !h.hasCallbacks(hide)) h.postDelayed(hide, HIDE_MS);
+    }
+
+    /** The Levyra tab: now-playing line, prev / play-pause / next, seek + time when the session has a position,
+     *  the volume slider (works with no session too: system media volume). */
+    private void updateLevyra() {
+        if (pip.getVisibility() != View.GONE) pip.setVisibility(View.GONE);
+        boolean vOk = !levyra.volumeFixed();
+        if (volume.isEnabled() != vOk) { volume.setEnabled(vOk); volume.setAlpha(vOk ? 1f : 0.35f); }
+        if (vOk && !dragging && android.os.SystemClock.elapsedRealtime() > volHoldUntil) {
+            int v = levyra.volume();
+            if (v != volume.getProgress()) volume.setProgress(Math.min(100, v));
+        }
+        if (!playPause.isEnabled()) { playPause.setEnabled(true); playPause.setAlpha(1f); }   // no session = wake + resume
+        boolean paused = !levyra.playing();
+        if (lastPaused == null || lastPaused != paused) {
+            lastPaused = paused;
+            playPause.setImageResource(paused ? R.drawable.ic_play : R.drawable.ic_pause);
+            playPause.setContentDescription(paused ? "Play in Levyra" : "Pause Levyra");
+        }
+        String tt = levyra.line();
+        if (tt == null) tt = "Nothing playing";
+        if (!tt.contentEquals(title.getText())) title.setText(tt);
+        long d = levyra.durationMs(), p = levyra.positionMs();
+        boolean sk = d > 0 && p >= 0 && levyra.canSeek();
+        if (seek.isEnabled() != sk) seek.setEnabled(sk);
+        if (!dragging) {
+            int pr = d > 0 && p >= 0 ? (int) Math.round((double) p / d * 1000) : 0;
+            if (pr != seek.getProgress()) seek.setProgress(pr);
+            if (p >= 0 && d > 0) showTime(p / 1000.0);
+            else if (time.length() > 0) time.setText("");
         }
         if (keepOut()) h.removeCallbacks(hide);
         else if (shown && !h.hasCallbacks(hide)) h.postDelayed(hide, HIDE_MS);
