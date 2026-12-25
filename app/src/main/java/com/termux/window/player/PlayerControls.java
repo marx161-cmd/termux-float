@@ -62,11 +62,13 @@ final class PlayerControls {
     private final ImageButton playPause, pip, loop, shuffle;
     private final SeekBar volume;
     private boolean desk;                            // showing comrade's playback (see class doc)
-    // SOURCE TABS (2026-11-15, user): Local / AMD / YT switch what the shelf shows + drives; the extra full button opens
-    // the selected one full screen (Browse / Comrade / YouTube Music). AMD = comrade's song + the DESK VOLUME knob.
-    private static final int T_LOCAL = 0, T_AMD = 1, T_YT = 2;
+    // SOURCE TABS (2026-11-15, user): Local / AMD switch what the shelf shows + drives; the extra full button opens
+    // the selected one full screen (Browse / Comrade). AMD = comrade's song + the DESK VOLUME knob.
+    // The third button (YouTube Music) is no tab since 2026-12-25: it opens the Levyra app (scope.md).
+    private static final int T_LOCAL = 0, T_AMD = 1;
+    private static final String LEVYRA = "com.luc4n3x.levyra";
     private int sel = T_LOCAL;
-    private final ImageButton[] srcTabs = new ImageButton[3];
+    private final ImageButton[] srcTabs = new ImageButton[2];
     // album cover as a teal hologram behind the shelf (user 2026-11-14)
     private final com.termux.window.skin.HoloCover holo;
     private String coverKey;
@@ -160,14 +162,14 @@ final class PlayerControls {
         ImageButton comrade = button(c, R.drawable.ic_comrade, "Comrade (AMD)", 44, v -> selectTab(T_AMD));
         comrade.setId(R.id.ctl_comrade);
         row.addView(comrade);
-        // YouTube Music (scope 2026-11-14): the user's library, played on the phone
-        ImageButton ytm = button(c, R.drawable.ic_ytm, "YouTube Music", 44, v -> selectTab(T_YT));
+        // YouTube Music = the Levyra app (owner 2026-12-25: Float's own YT Music mode removed)
+        ImageButton ytm = button(c, R.drawable.ic_ytm, "YouTube Music (Levyra)", 44, v -> openLevyra(v.getContext()));
         row.addView(ytm);
-        srcTabs[T_LOCAL] = browse; srcTabs[T_AMD] = comrade; srcTabs[T_YT] = ytm;
+        srcTabs[T_LOCAL] = browse; srcTabs[T_AMD] = comrade;
         // the selected tab, full screen
         ImageButton full = button(c, R.drawable.ic_open_in_full, "Open full screen", 44, v -> {
             setShown(false);
-            Class<?> a = sel == T_AMD ? ComradeActivity.class : sel == T_YT ? YtmActivity.class : BrowseActivity.class;
+            Class<?> a = sel == T_AMD ? ComradeActivity.class : BrowseActivity.class;
             v.getContext().startActivity(new android.content.Intent(v.getContext(), a)
                     .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
         });
@@ -312,7 +314,19 @@ final class PlayerControls {
         com.termux.window.remote.RemoteService.deskVolumeSet(volume.getProgress());
     }
 
-    /** Pick the shelf's source tab (Local / AMD / YT). */
+    /** YouTube Music button: launch Levyra (its normal launcher intent); a toast when it is not installed. */
+    private void openLevyra(Context c) {
+        android.content.Intent i = c.getPackageManager().getLaunchIntentForPackage(LEVYRA);
+        if (i == null) { android.widget.Toast.makeText(c, "Levyra is not installed", android.widget.Toast.LENGTH_SHORT).show(); return; }
+        setShown(false);
+        try {
+            c.startActivity(i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (RuntimeException e) {
+            android.widget.Toast.makeText(c, "Levyra did not start", android.widget.Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    /** Pick the shelf's source tab (Local / AMD). */
     private void selectTab(int t) {
         if (t == sel) { poke(); return; }
         sel = t;

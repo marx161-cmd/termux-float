@@ -109,7 +109,7 @@ public class PlayerService extends Service implements MpvBridge.EventListener {
                 String uri = intent.getStringExtra("uri");
                 if (uri == null && intent.getData() != null) uri = intent.getData().toString();
                 if (uri != null) {
-                    // YouTube Music (2026-11-14): audio only, per file, so the playlist never decodes video
+                    // audio_only (Termux floatctl's YouTube stubs): per file, so the playlist never fetches/decodes video
                     String opts = intent.getBooleanExtra("audio_only", false) ? "ytdl-format=bestaudio/best" : null;
                     play(uri, opts);
                     java.util.ArrayList<String> q = intent.getStringArrayListExtra("queue");   // browser: rest of folder

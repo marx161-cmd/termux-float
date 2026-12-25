@@ -28,11 +28,6 @@ final class FloatMpvConfig {
             if (!d.isDirectory()) return null;
             File conf = new File(d, "mpv.conf");
             if (!conf.exists()) write(conf, MPV_CONF);
-            // YouTube Music helper (2026-11-14), shipped in the APK, refreshed every start
-            try (java.io.InputStream in = ctx.getAssets().open("ytm.py"); FileOutputStream o = new FileOutputStream(new File(d, "ytm.py"))) {
-                byte[] buf = new byte[16384];
-                for (int n; (n = in.read(buf)) > 0; ) o.write(buf, 0, n);
-            }
             File w = new File(d, YTDL);
             write(w, WRAPPER);
             w.setExecutable(true, true);

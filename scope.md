@@ -600,3 +600,32 @@ fixed by hand (alias); (4) favourited / excluded combined credits carry over ont
   round trip through MQTT ("Pete & Bas" -> "Pete | Bas" -> reset); MusicDataTest 13/13 (new `songUnderEveryArtist`).
 - Install (main session): `blazer-sysapp-update install com.termux.window app/build/outputs/apk/release/termux-float-app_v0.31.0+release.apk`,
   then `su -c 'am startservice --user 0 -n com.termux.window/.remote.RemoteService -a com.termux.window.action.REMOTE_ENSURE'`.
+
+## 2026-12-25 — 0.32.0: YouTube Music = the Levyra app; Float's own YouTube Music mode removed (owner 18:05; built, tests pass, NOT installed, not seen on screen)
+
+User: "The YouTube Music player we wired into mpv is slightly more functional than broken. So we ditch that and we make
+that button open the Levyra player and use that as the synced YouTube Music. Then I can play local files on the computer
+and on my phone via mpv, and I can play YouTube Music on both via Levyra." Levyra = open-source YouTube Music app, on the
+phone as `com.luc4n3x.levyra`, signed in by him. This supersedes the 2026-11-14 "YouTube Music (step 1)" entry for the
+APP side, and the YT tab of the 2026-11-15 source tabs.
+- Shelf: the third source button (ring + play icon, same place) is no tab any more: a tap folds the shelf in and opens
+  Levyra with its normal launcher intent (`getLaunchIntentForPackage`); not installed = toast "Levyra is not installed".
+  Source tabs = Local / AMD only; open-in-full opens Browse or Comrade.
+- Removed fully (standing rule "dropped = deleted"): `player/YtmActivity.java` (Home / New / Library / Search, album /
+  artist / playlist pages), its manifest entry, `assets/ytm.py` and Float's copy of it into `~/.config/float-mpv/` at
+  every start, `res/drawable/ic_replay_10.xml` (only YtmActivity used it). No strings, settings or tests existed for it.
+- Kept: local playback, the comrade mode (queue / library / artists / favs), the share-a-link path (ACTION_SEND text ->
+  mpv's ytdl hook, 2026-11-14 web links entry; it is not part of the YT Music mode), the yt-dlp wrapper incl. its
+  `--cookies` line (only used when `youtube-cookies.txt` exists; also serves shared YouTube links), and PlayerService's
+  `audio_only` PLAY extra (still sent by the Termux-side `floatctl ytm` of the yazi music remote).
+- NOT removed here (the owner decides; listed for the main session): comrade's `~/bin/ytm-cookies-push` +
+  `ytm-cookies-push.timer` (every 15 min, pushes `~/.config/float-mpv/youtube-cookies.txt` to the phone); the yazi music
+  remote's YouTube Music part in this repo (`termux/ytm-sync`, `floatctl ytm`, `music` hub link, yazi `*.ytm` opener +
+  cd hook, music-cover YT covers) and its phone copies (`~/bin/ytm-sync`, `~/ytm/`, `~/.cache/ytm-thumbs/`). `ytm-sync`
+  imports the phone's `~/.config/float-mpv/ytm.py`: that copy stays on the phone (Float never deleted it) but is no
+  longer refreshed. Comrade's song jobs (`tools/ytmusic_history.py`, `music_dl.py`) read LibreWolf's cookies directly,
+  not the pushed file.
+- Unit tests: MediaKeysTest 7, MusicDataTest 13, RelayStatusTest 8 - all pass. APK
+  `app/build/outputs/apk/release/termux-float-app_v0.32.0+release.apk` (versionCode 1021).
+- Install (main session): `blazer-sysapp-update install com.termux.window app/build/outputs/apk/release/termux-float-app_v0.32.0+release.apk`,
+  then `su -c 'am startservice --user 0 -n com.termux.window/.remote.RemoteService -a com.termux.window.action.REMOTE_ENSURE'`.
